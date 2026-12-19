@@ -14,9 +14,9 @@ python -m football_ai predict arsenal "man city"
 python -m football_ai report arsenal "man city" --html dashboards/match.html
 ```
 
-## 🔴 Live board (Premier League · Bundesliga · La Liga · Champions League)
+## 🔴 Live board (Premier League · Bundesliga · La Liga · Serie A · Champions League · Botola Pro)
 ```bash
-python -m football_ai sync      # latest results: top 5 + UCL/UEL/UECL + 5 extra leagues, then learn
+python -m football_ai sync      # latest results: top 5 + UCL/UEL/UECL + 5 extra leagues + Botola Pro, then learn
 python -m football_ai serve     # http://localhost:8000: auto-refreshing, keeps learning while it runs
 python -m football_ai board     # one-off static snapshot -> dashboards/board/index.html
 ```
@@ -29,6 +29,18 @@ dashboard. While `serve` runs it polls every 60 s, stores finished results, lear
 to add Serie A and Ligue 1.
 
 Live data: ESPN's public scoreboard (`site.api.espn.com`, no key needed; unofficial, may change).
+Botola Pro isn't on ESPN: it comes from TheSportsDB's free API (`www.thesportsdb.com`, league 4520). The free
+tier has results, fixtures and live scores but no shot or card data, so Moroccan teams are rated by results.
+
+**Predicted score.** The single most likely scoreline is 1-1 in about two thirds of matches (draws pile their
+probability into one cell; wins spread over 1-0, 2-0, 2-1...). So the board shows the *predicted* score: the
+favourite's most likely score, or a draw only when the game is close to a coin-flip. Backtested, this hits the
+exact score more often than always showing the single most likely cell (13.0% vs 12.5% in league games).
+
+**Team stats** (`teams.html`): every league's table plus how teams are really playing: form, trend,
+the brain's power rating, goals and shot-based xG for/against, shots on target, a "luck" index (goals
+vs chances at both ends, which tends to even out), home/away points, clean sheets, BTTS, over 2.5.
+Every match page also gets a "Season so far" comparison of the two teams.
 
 ### Why not 99.99%?
 Nobody can do that in football, and anyone claiming it is selling something. One deflection, penalty or keeper
@@ -74,6 +86,9 @@ corners. Live mode adds **next goal**, goal in next 10/15 min and rest-of-match 
   strength, so cup nights teach it how strong each league is (Premier League ≈ +0.70, Scottish ≈ −0.81
   in log-goals). This is what prices Benfica v Bayern or Celtic v Real Madrid.
 * **Global Elo**: one rating pool across all of it, start ratings by league tier.
+* **Performance (brain v3)**: rates teams on *how they play*, not just results: half real goals,
+  half shot-based expected goals (each shot on target ≈ 0.32 goals, fitted on 10,000+ matches).
+  It's the most trusted expert on European nights.
 * **Betting market**: when the feed has odds, the implied expected goals become a fifth expert.
 * Blended in log-goal space. Trust is **learned online** (Hedge / multiplicative weights), separately for
   league games and European nights: whichever expert has been predicting better lately gets more trust.
@@ -96,31 +111,37 @@ The open data has no incident data, so treat these as priors until you feed it r
 4. both experts are refit on all data; `tune` re-picks hyperparameters by walk-forward backtest
 
 ## Measured performance (walk-forward, 2025-26, matches never seen in training)
-Domestic, top 5 leagues, 1,728 matches:
+Domestic, top 5 leagues, 1,718 matches:
 
-| model | accuracy | RPS ↓ | log loss ↓ |
-|---|---|---|---|
-| baseline (league frequencies) | 43.9% | 0.2294 | 1.074 |
-| Dixon-Coles (league) | 51.6% | 0.2033 | 0.997 |
-| Elo (league) | 51.0% | 0.2034 | 0.997 |
-| Dixon-Coles (global) | 51.3% | 0.2028 | 0.995 |
-| Elo (global) | 51.6% | 0.2029 | 0.996 |
-| blend v1 (league experts) | 51.1% | 0.2030 | 0.996 |
-| **blend v2 (shipped)** | **51.3%** | **0.2025** | **0.994** |
+| model | accuracy | RPS ↓ | log loss ↓ | exact score |
+|---|---|---|---|---|
+| baseline (league frequencies) | 43.9% | 0.2294 | 1.074 | – |
+| Dixon-Coles (league) | 51.6% | 0.2033 | 0.997 | 12.5% |
+| Elo (league) | 51.0% | 0.2034 | 0.997 | 11.7% |
+| Dixon-Coles (global) | 51.3% | 0.2028 | 0.995 | 13.0% |
+| Elo (global) | 51.7% | 0.2030 | 0.996 | 11.3% |
+| Performance (shots + goals) | 51.9% | 0.2029 | 0.997 | 12.2% |
+| **blend v3 (shipped)** | **51.7%** | **0.2023** | **0.9945** | **13.0%** |
 
 European cups (UCL / UEL / UECL), 517 matches:
 
-| model | accuracy | RPS ↓ | log loss ↓ |
-|---|---|---|---|
-| baseline | 48.9% | 0.2356 | 1.029 |
-| Dixon-Coles (global) | 56.5% | 0.2105 | 0.963 |
-| Elo (global) | 55.9% | 0.2169 | 0.987 |
-| **blend v2 (shipped)** | **55.9%** | **0.2104** | **0.964** |
+| model | accuracy | RPS ↓ | log loss ↓ | exact score |
+|---|---|---|---|---|
+| baseline | 48.9% | 0.2357 | 1.029 | – |
+| Dixon-Coles (global) | 56.5% | 0.2106 | 0.964 | 9.9% |
+| Performance (shots + goals) | 58.8% | 0.2079 | 0.957 | 11.6% |
+| **blend v3 (shipped)** | **57.1%** | **0.2083** | **0.954** | **10.8%** |
 
-Blend weights are cross-fitted on time halves (fit on one, scored on the other), so these are honest.
-The board also tracks **brain vs bookmakers** on the same graded matches: the market is the bar to beat.
+Botola Pro, 234 matches (results only, no shot data):
 
-Most-likely exact score hits ~12–13% of the time, which is about the ceiling for exact scores.
+| model | accuracy | RPS ↓ | log loss ↓ | exact score |
+|---|---|---|---|---|
+| baseline | 38.0% | 0.2183 | 1.097 | – |
+| **blend v3 (shipped)** | **41.5%** | **0.2085** | **1.069** | **18.4%** |
+
+Botola is the hardest league here to call: lots of draws and evenly matched teams. Blend weights and
+the European draw correction are cross-fitted on time halves (fit on one, scored on the other), so
+these numbers are honest. The board also tracks **brain vs bookmakers** on the same graded matches.
 
 ## Data
 Results come from [openfootball/football.json](https://github.com/openfootball/football.json) (free, open),

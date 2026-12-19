@@ -64,6 +64,7 @@ class FeedMatch:
     away_id: str = ""
     neutral: bool = False
     odds: dict | None = None       # {"home","draw","away": implied prob (margin removed), "total": line, "over": prob}
+    season: str = ""               # set when the source says which season a match belongs to
 
     def count(self, kind: str, side: str | None = None) -> int:
         return sum(1 for i in self.incidents if i.kind == kind and (side is None or i.side == side))
@@ -258,6 +259,10 @@ def window(leagues, days_back: int = 1, days_ahead: int = 7, other_days_max_age:
     out = []
     for lg in leagues:
         try:
+            if lg == "mar.1":            # Botola Pro isn't on ESPN: TheSportsDB
+                from . import botola
+                out.extend(botola.window(days_back, days_ahead))
+                continue
             out.extend(scoreboard_day(lg, today))
             out.extend(scoreboard(lg, today - timedelta(days=days_back), today - timedelta(days=1), other_days_max_age))
             out.extend(scoreboard(lg, today + timedelta(days=1), today + timedelta(days=days_ahead), other_days_max_age))

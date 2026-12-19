@@ -100,6 +100,47 @@ def _heat(m, home, away, n=6):
             f"{html.escape(away)} goals · cell = % chance</div>")
 
 
+
+def form_html(s):
+    return "<span class='form'>" + "".join(f"<span>{c}</span>" for c in s) + "</span>" if s else ""
+
+
+def _season_card(season: dict, home: str, away: str) -> str:
+    """Season-so-far comparison of the two teams (how they have really been doing)."""
+    e = html.escape
+    h, a = season.get("home"), season.get("away")
+    if not h or not a:
+        return ""
+    def f(v, d=2, pct=False):
+        if v is None:
+            return "—"
+        return f"{100 * v:.0f}%" if pct else f"{v:.{d}f}"
+    rows = [("League position", f"{h['pos']}", f"{a['pos']}", None),
+            ("Points per game", f(h["ppg"]), f(a["ppg"]), (h["ppg"], a["ppg"], 1)),
+            ("Last 5: points per game", f(h["ppg_last5"]), f(a["ppg_last5"]), (h["ppg_last5"], a["ppg_last5"], 1)),
+            ("At home / away (PPG)", f(h["ppg_home"]), f(a["ppg_away"]), (h["ppg_home"] or 0, a["ppg_away"] or 0, 1)),
+            ("Goals scored per game", f(h["gf_pg"]), f(a["gf_pg"]), (h["gf_pg"], a["gf_pg"], 1)),
+            ("Goals conceded per game", f(h["ga_pg"]), f(a["ga_pg"]), (h["ga_pg"], a["ga_pg"], -1)),
+            ("Chances created (xG/game)", f(h.get("xg_pg")), f(a.get("xg_pg")), (h.get("xg_pg") or 0, a.get("xg_pg") or 0, 1)),
+            ("Chances allowed (xGA/game)", f(h.get("xga_pg")), f(a.get("xga_pg")), (h.get("xga_pg") or 0, a.get("xga_pg") or 0, -1)),
+            ("Shots on target per game", f(h.get("sot_pg"), 1), f(a.get("sot_pg"), 1), (h.get("sot_pg") or 0, a.get("sot_pg") or 0, 1)),
+            ("Clean sheets", f(h["clean_sheets"], pct=True), f(a["clean_sheets"], pct=True), (h["clean_sheets"], a["clean_sheets"], 1)),
+            ("Both teams scored", f(h["btts"], pct=True), f(a["btts"], pct=True), None),
+            ("Over 2.5 goals", f(h["over25"], pct=True), f(a["over25"], pct=True), None)]
+    body = ""
+    for label, hv, av, cmp_ in rows:
+        hb = ab = ""
+        if cmp_ and cmp_[0] != cmp_[1]:
+            better_home = (cmp_[0] > cmp_[1]) == (cmp_[2] > 0)
+            hb, ab = ("font-weight:700;color:var(--home)", "") if better_home else ("", "font-weight:700;color:var(--away)")
+        body += (f"<tr><td style='{hb}'>{hv}</td><td class='sub' style='text-align:center'>{e(label)}</td>"
+                 f"<td class='n' style='{ab}'>{av}</td></tr>")
+    form = (f"<tr><td>{form_html(h['form'])}</td><td class='sub' style='text-align:center'>Last 5</td>"
+            f"<td class='n'>{form_html(a['form'])}</td></tr>")
+    return (f"<div class='card c12'><h2>Season so far · {e(home)} vs {e(away)}</h2><table style='width:100%'>"
+            f"<tr><th>{e(home)}</th><th></th><th class='n'>{e(away)}</th></tr>{form}{body}</table>"
+            "<div class='sub' style='margin-top:6px'>xG is shot-based (shots on target × 0.32). Highlight = the better side on that number.</div></div>")
+
 def render(pred: dict, live: bool = False) -> str:
     home, away = pred["teams"]["home"], pred["teams"]["away"]
     r = pred["result"]
@@ -115,8 +156,6 @@ def render(pred: dict, live: bool = False) -> str:
                f"<div class='sub'>{e(pred['confidence']['label'])} confidence</div>")
 
     form = pred.get("context", {}).get("form", {})
-    def form_html(s):
-        return "<span class='form'>" + "".join(f"<span>{c}</span>" for c in s) + "</span>" if s else ""
 
     bar = (f"<div class='bar3'><div style='flex:{r['home']};background:var(--home)' data-tip='{e(home)} win {pct(r['home'])}'></div>"
            f"<div style='flex:{r['draw']};background:var(--draw)' data-tip='Draw {pct(r['draw'])}'></div>"
@@ -174,7 +213,7 @@ def render(pred: dict, live: bool = False) -> str:
                             for k, (l, m) in comp["experts"].items()) + f" · rho {comp['rho']:+.3f}")
         elo = ctx.get("elo")
         elo_html = f"<div class='sub'>Elo {elo['home']:.0f} vs {elo['away']:.0f}</div>" if elo else ""
-        extra = (f"<div class='card c6'><h2>HT / FT</h2>{_rows([(k, v) for k, v in htft])}</div>"
+        extra = _season_card(pred.get("season") or {}, home, away) + (f"<div class='card c6'><h2>HT / FT</h2>{_rows([(k, v) for k, v in htft])}</div>"
                  f"<div class='card c6'><h2>Head to head (recent)</h2><table>{h2h}</table>"
                  f"<h2 style='margin-top:18px'>Model</h2><div class='sub'>{e(model)}</div>{elo_html}</div>")
 
@@ -188,8 +227,10 @@ def render(pred: dict, live: bool = False) -> str:
 <div class="team away"><div>{e(away)}</div>{form_html(form.get('away', ''))}</div></header>
 <div class="grid">
 <div class="card c8"><h2>Match result</h2>{bar}</div>
-<div class="card c4"><h2>Most likely score</h2><div class="stat">{e(pred['exact_scores'][0][0])}</div>
-<div class="sub">{pct(pred['exact_scores'][0][1])} chance — even the top score is rare; read the whole grid</div></div>
+<div class="card c4"><h2>Predicted score</h2><div class="stat">{e(pred['pick_score'][0])}</div>
+<div class="sub">{pct(pred['pick_score'][1])} chance{
+    f" (the single most likely cell is {e(pred['exact_scores'][0][0])} at {pct(pred['exact_scores'][0][1])}, but the favourite should win)"
+    if pred['exact_scores'][0][0] != pred['pick_score'][0] else ""}. Even the best exact score is rare: read the whole grid.</div></div>
 <div class="card c6"><h2>Exact score grid</h2>{_heat(m, home, away)}</div>
 <div class="card c6"><h2>Top exact scores</h2><table><tr><th>Score</th><th class='n'>Prob.</th><th class='n'>Fair odds</th></tr>{scores}</table></div>
 <div class="card c4"><h2>Goals</h2>{_rows(goals_rows)}</div>

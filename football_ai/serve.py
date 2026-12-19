@@ -13,7 +13,10 @@ from pathlib import Path
 from . import board as bd
 from . import feeds
 from . import report
+from . import teamstats
 from . import world
+
+TEAM_LEAGUES = ["en.1", "es.1", "de.1", "it.1", "fr.1", "pt.1", "nl.1", "be.1", "sco.1", "tr.1", "mar.1"]
 
 
 class Engine:
@@ -77,7 +80,10 @@ def make_handler(engine: Engine):
             if self.path in ("/", "/index.html"):
                 with engine.lock:
                     links = {m["id"]: f"/match/{m['id']}" for k in ("live", "upcoming") for m in engine.board[k]}
-                    return self._send(bd.render(engine.board, links, refresh=engine.poll))
+                    return self._send(bd.render(engine.board, links, refresh=engine.poll).replace("index.html", "/"))
+            if self.path in ("/teams", "/teams.html"):
+                with engine.lock:
+                    return self._send(teamstats.render(engine.brain, TEAM_LEAGUES).replace("index.html", "/"))
             if self.path == "/api/board":
                 with engine.lock:
                     return self._send(bd.to_json(engine.board), "application/json")
@@ -119,4 +125,5 @@ def snapshot(brain, leagues, out_dir: Path, days_back: int = 2, days_ahead: int 
                 "color:#191919;padding:8px 12px;border-radius:99px;font:13px system-ui;text-decoration:none'>← Live board</a></body>")
             (out_dir / name).write_text(page)
     (out_dir / "index.html").write_text(bd.render(engine.board, links, refresh=refresh))
+    (out_dir / "teams.html").write_text(teamstats.render(brain, TEAM_LEAGUES))
     return out_dir / "index.html", engine.board

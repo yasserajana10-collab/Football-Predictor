@@ -199,7 +199,7 @@ class GlobalDixonColes:
     LEAGUE_PRIOR = {"other": -0.25}
 
     def fit(self, df: pd.DataFrame, team_league: dict, ref: pd.Timestamp | None = None,
-            newcomers: set | None = None) -> "GlobalDixonColes":
+            newcomers: set | None = None, fit_rho: bool = True) -> "GlobalDixonColes":
         if df.empty:
             return self
         ref = ref or df["date"].max()
@@ -246,9 +246,10 @@ class GlobalDixonColes:
         self.intercept, self.home, self.latt, self.ldfn, self.att, self.dfn = unpack(res.x)
         lam = np.exp(self.intercept + self.home * hm_on + self.latt[lh] + self.att[h] - self.ldfn[la] - self.dfn[a])
         mu = np.exp(self.intercept + self.latt[la] + self.att[a] - self.ldfn[lh] - self.dfn[h])
-        rres = minimize_scalar(lambda r: -np.sum(w * np.log(dc_tau(hg, ag, lam, mu, r))),
-                               bounds=(-0.25, 0.25), method="bounded")
-        self.rho = float(rres.x)
+        if fit_rho:   # the low-score correction only makes sense for whole-number scores
+            rres = minimize_scalar(lambda r: -np.sum(w * np.log(dc_tau(hg, ag, lam, mu, r))),
+                                   bounds=(-0.25, 0.25), method="bounded")
+            self.rho = float(rres.x)
         self._idx = ti
         self._lidx = li
         self.fitted = True

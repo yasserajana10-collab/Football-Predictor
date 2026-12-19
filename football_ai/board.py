@@ -12,7 +12,7 @@ from .data import LEAGUES
 
 E = html.escape
 LEAGUE_SHORT = {"en.1": "Premier League", "de.1": "Bundesliga", "es.1": "La Liga", "it.1": "Serie A", "fr.1": "Ligue 1",
-                "ucl": "Champions League", "uel": "Europa League", "uecl": "Conference League"}
+                "ucl": "Champions League", "uel": "Europa League", "uecl": "Conference League", "mar.1": "Botola Pro"}
 
 
 def _logged(brain, home, away):
@@ -37,6 +37,7 @@ def build(brain, matches, log_predictions: bool = True) -> dict:
                 "feed_home": m.home, "feed_away": m.away, "market": _market(m.odds)}
         try:
             if m.state == "in":
+                m.stats = {"home": {}, "away": {}, **(m.stats or {})}
                 st = lv.LiveState(minute=m.minute, home_goals=m.home_goals, away_goals=m.away_goals,
                                   home_reds=m.home_reds, away_reds=m.away_reds,
                                   home_shots=_i(m.stats["home"].get("shots")), away_shots=_i(m.stats["away"].get("shots")),
@@ -46,7 +47,7 @@ def build(brain, matches, log_predictions: bool = True) -> dict:
                 p = brain.live(home, away, st, m.neutral)
                 pre = _logged(brain, home, away)
                 live.append({**base, "minute": st.minute, "score": [m.home_goals, m.away_goals],
-                             "result": p["result"], "top_scores": p["exact_scores"][:4],
+                             "result": p["result"], "top_scores": p["exact_scores"][:4], "pick_score": p["pick_score"],
                              "next_goal": p["next_goal"], "goal_next_10": p["goal_next_10"],
                              "over": {k: v["over"] for k, v in p["over_under"].items()},
                              "btts": p["btts"]["yes"], "remaining_xg": p["remaining_xg"],
@@ -59,7 +60,7 @@ def build(brain, matches, log_predictions: bool = True) -> dict:
                     if snap and snap["id"] not in {x["id"] for x in brain.state.predictions}:
                         brain.state.predictions.append(snap)
                 upcoming.append({**base, "result": p["result"], "xg": p["expected_goals"],
-                                 "top_scores": p["exact_scores"][:3], "over25": p["over_under"]["2.5"]["over"],
+                                 "top_scores": p["exact_scores"][:3], "pick_score": p["pick_score"], "over25": p["over_under"]["2.5"]["over"],
                                  "btts": p["btts"]["yes"], "first_goal": p["first_goal"],
                                  "confidence": p["confidence"]["label"], "form": p["context"]["form"],
                                  "var": p["incidents"]["var"]["any_overturn"],
@@ -94,14 +95,14 @@ def _i(v):
 
 
 def track_record(brain) -> dict:
-    from .brain import EUROPE, EXPERT_NAMES, rps
+    from .brain import EUROPE, EUROPE_EXPERTS, EXPERT_NAMES, MODEL_EXPERTS, rps
     st = brain.state
     graded = [p for p in st.predictions if p.get("graded")]
-    trust = st.weights(("dc", "elo", "gdc", "gelo", "market"))
+    trust = st.weights(MODEL_EXPERTS + ("market",))
     top = max(trust, key=trust.get)
     out = {"graded": len(graded), "pending": sum(1 for p in st.predictions if not p.get("graded")),
            "trust": trust, "top_expert": EXPERT_NAMES[top], "top_trust": trust[top],
-           "trust_eur": st.weights(("gdc", "gelo", "market"), "eur"),
+           "trust_eur": st.weights(EUROPE_EXPERTS + ("market",), "eur"),
            "brain_version": st.brain_version, "rho_offset": st.rho_offset,
            "incident_evidence": st.events.get("penalty", {}).get("n", 0),
            "journal": st.journal[-4:], "backtest": {k: st.backtest.get(k) for k in ("blend", "base")},
@@ -146,6 +147,8 @@ CSS = """
 .chips{display:flex;gap:6px;flex-wrap:wrap}
 .chip{border:1px solid var(--line);background:var(--surface-1);color:var(--text-primary);border-radius:99px;
  padding:6px 12px;font:inherit;font-size:12px;cursor:pointer}
+.nav{display:flex;gap:6px}.nav a{padding:6px 12px;border-radius:99px;border:1px solid var(--line);font-size:12px}
+.nav a.on{background:var(--home);border-color:var(--home);color:#fff}
 .chip.on{background:var(--text-primary);color:var(--surface-0);border-color:var(--text-primary)}
 .meta{color:var(--text-secondary);font-size:12px}
 h2{font-size:12px;letter-spacing:.14em;text-transform:uppercase;color:var(--text-secondary);margin:30px 0 12px;
@@ -263,7 +266,9 @@ def _live_card(m, link):
     r, ng = m["result"], m["next_goal"]
     pre = (f"<div class='sub' style='margin-top:6px'>Pre-match: {pct(m['pre_result']['home'])} / {pct(m['pre_result']['draw'])} / "
            f"{pct(m['pre_result']['away'])}</div>") if m.get("pre_result") else ""
-    scores = " · ".join(f"<b>{s}</b> {pct(p)}" for s, p in m["top_scores"][:3])
+    ps = m["pick_score"]
+    others = " · ".join(f"{s} {pct(p)}" for s, p in m["top_scores"][:3] if s != ps[0])
+    scores = f"<b>{ps[0]}</b> {pct(ps[1])} · then {others}"
     st = m["stats"]
     stats = (_stat("Shots", st["home"].get("shots"), st["away"].get("shots"))
              + _stat("On target", st["home"].get("sot"), st["away"].get("sot"))
@@ -278,7 +283,7 @@ def _live_card(m, link):
 {_bar3(r, m['home'], m['away'])}{pre}
 <div class="kv"><div><small>Next goal home · away</small><b><span style="color:var(--home)">●</span> {pct(ng['home'])} · <span style="color:var(--away)">●</span> {pct(ng['away'])}</b></div>
 <div><small>Goal next 10'</small><b>{pct(m['goal_next_10'])}</b></div>{over_txt}</div>
-<div class="sub" style="margin-top:10px">Most likely final: {scores}</div>
+<div class="sub" style="margin-top:10px">Predicted final: {scores}</div>
 {stats}{_timeline(m['incidents'], m['home'], m['away'])}</a>"""
 
 
@@ -294,10 +299,10 @@ def _upcoming(rows, links):
     for d, ms in days.items():
         out.append(f"<div class='daygroup'><div class='day' data-utc='{ms[0]['kickoff']}' data-fmt='day'>{d}</div>")
         for m in ms:
-            top = m["top_scores"][0]
+            top = m["pick_score"]
             out.append(f"""<a class="row" href="{links[m['id']]}" data-league="{m['league']}">
 <span data-utc="{m['kickoff']}" class="sub">{m['kickoff'][11:16]}</span>
-<span class="teams"><div>{E(m['home'])}</div><div>{E(m['away'])}</div><small>{E(m['league_name'])} · likely {top[0]} ({pct(top[1])}){_mkt(m)}</small></span>
+<span class="teams"><div>{E(m['home'])}</div><div>{E(m['away'])}</div><small>{E(m['league_name'])} · predicted <b>{top[0]}</b> ({pct(top[1])}){_mkt(m)}</small></span>
 <span>{_bar3(m['result'], m['home'], m['away'])}</span>
 <span class="n">{m['xg']['home']:.2f}<small>{m['xg']['away']:.2f}</small></span>
 <span class="n opt">{pct(m['over25'])}</span><span class="n opt">{pct(m['btts'])}</span><span class="sub">›</span></a>""")
@@ -323,7 +328,7 @@ def _finished(rows):
             pick_name = {"home": m["home"], "away": m["away"], "draw": "Draw"}[m["pick"]]
             verdict = (f"<span class='badge {'ok' if m['correct'] else 'no'}'>{'✓ called it' if m['correct'] else '✗ missed'}</span>"
                        + (" <span class='badge ok'>exact score!</span>" if m.get("exact_hit") else ""))
-            said = f"<div class='sub' style='margin-top:6px'>Model said: {E(pick_name)} {pct(m['pre_result'][m['pick']])} · likely {m['top_score']}</div>"
+            said = f"<div class='sub' style='margin-top:6px'>Model said: {E(pick_name)} {pct(m['pre_result'][m['pick']])} · predicted {m['top_score']}</div>"
         else:
             verdict, said = "<span class='badge'>no pre-match log</span>", ""
         cards.append(f"""<div class="card" data-league="{m['league']}"><div style="display:flex;justify-content:space-between">
@@ -425,7 +430,8 @@ def render(board: dict, links: dict, refresh: int = 0, leagues=None) -> str:
 <style>{CSS}</style></head><body><div class="viz-root"><div class="wrap">
 <div class="top"><div><div class="brand">Match Brain <span>· live board</span></div>
 <div class="meta">Updated <span data-utc="{gen}">{gen[11:16]} UTC</span>{refresh_txt}</div></div>
-<div class="chips">{chips}<button class="chip" id="theme">Light / dark</button></div></div>
+<div class="chips"><div class="nav"><a class="on" href="index.html">Live board</a><a href="teams.html">Team stats</a></div>
+<span style="width:10px"></span>{chips}<button class="chip" id="theme">Light / dark</button></div></div>
 <h2><span class="pulse"></span>Live now · {len(live)}</h2>{live_html}
 <h2>Coming up · {len(board['upcoming'])}</h2>{_upcoming(board['upcoming'], links)}
 <h2>Results · was the brain right?</h2>{_finished(board['finished'])}

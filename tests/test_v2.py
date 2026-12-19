@@ -95,3 +95,47 @@ def test_canon_remembers_feed_ids():
     assert canon(brain, m, "away", "ucl") == "Real Madrid CF"     # same club as in La Liga
     assert canon(brain, m, "home", "ucl") == "Kairat Almaty"      # cup-only club keeps the feed name
     assert brain.state.team_map["111"] == "Kairat Almaty"
+
+
+# ----------------------------------------------------------------------------- v3
+def test_pick_score_follows_the_favourite():
+    strong = mk.score_matrix(2.2, 0.7, -0.05)
+    s, p = mk.pick_score(strong)
+    a, b = map(int, s.split("-"))
+    assert a > b and 0 < p < 0.2
+    even = mk.score_matrix(1.2, 1.15, -0.05)          # coin-flip game: the draw cell is allowed
+    assert mk.pick_score(even)[0] == mk.top_scores(even, 1)[0][0]
+
+
+def test_pick_score_is_in_matrix_markets():
+    out = mk.all_markets(1.8, 0.9, -0.05)
+    assert out["pick_score"][0] in dict(out["exact_scores"])
+
+
+def test_botola_event_parsing():
+    from football_ai import botola
+    ev = {"idEvent": "1", "dateEvent": "2026-12-20", "strTime": "16:00:00", "strTimestamp": "2026-12-20T16:00:00",
+          "strHomeTeam": "Wydad AC", "strAwayTeam": "Raja CA", "intHomeScore": "2", "intAwayScore": "1",
+          "strStatus": "FT", "idHomeTeam": "10", "idAwayTeam": "11"}
+    m = botola.to_match(ev)
+    assert (m.state, m.home_goals, m.away_goals, m.league) == ("post", 2, 1, "mar.1")
+    assert m.home_id == "tsdb:10" and m.id == "tsdb:1"
+    assert botola.to_match({**ev, "strStatus": "NS", "intHomeScore": None, "intAwayScore": None}).state == "pre"
+    live = botola.to_match({**ev, "strStatus": "HT"})
+    assert live.state == "in" and live.minute == 45
+    assert botola.season_of(pd.Timestamp("2026-12-20").date()) == "2026-2027"
+
+
+def test_team_rows_table_and_form(tmp_path):
+    b = Brain(state_path=tmp_path / "brain.json", quiet=True)
+    rows = [("A", "B", 2, 0), ("B", "C", 1, 1), ("C", "A", 0, 3), ("A", "C", 1, 0), ("B", "A", 2, 2)]
+    b.matches = pd.DataFrame([{"league": "x.1", "season": "2026-27", "date": pd.Timestamp("2026-08-01") + pd.Timedelta(days=i),
+                               "home": h, "away": a, "hg": hg, "ag": ag, "neutral": False}
+                              for i, (h, a, hg, ag) in enumerate(rows)])
+    b.stats = pd.DataFrame()
+    from football_ai import teamstats
+    t = teamstats.team_rows(b, "x.1")
+    top = t[0]
+    assert top["team"] == "A" and top["pts"] == 10 and top["form"] == "WWWD"
+    assert top["clean_sheets"] == pytest.approx(0.75)
+    assert [r["pos"] for r in t] == [1, 2, 3]
