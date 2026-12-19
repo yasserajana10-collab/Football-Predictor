@@ -11,14 +11,15 @@ permissions:
   pages: write
   id-token: write
 
-concurrency:
-  group: live-board
-  cancel-in-progress: false
-
 jobs:
   build:
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    concurrency:                        # one build at a time; the brain's memory is shared between runs
+      group: live-board
+      cancel-in-progress: false
+    outputs:
+      delay: ${{ steps.board.outputs.delay }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -43,7 +44,10 @@ jobs:
       - name: Learn from new results
         run: python -m football_ai sync
       - name: Build the board
-        run: python -m football_ai board --out site --refresh 300
+        id: board
+        run: |
+          python -m football_ai board --out site --refresh 300 --cadence next_delay.txt
+          echo "delay=$(cat next_delay.txt)" >> "$GITHUB_OUTPUT"
 
       - name: Save brain memory
         if: always()
@@ -70,3 +74,23 @@ jobs:
     steps:
       - id: deployment
         uses: actions/deploy-pages@v4
+
+  # Autopilot: GitHub's cron is best-effort and can skip runs for hours, so every run books the next one.
+  # Fast (5 min) while matches are live, slower between match days. Stop it with the repo variable AUTOPILOT=off.
+  next:
+    needs: [build, deploy]
+    if: always() && github.ref == 'refs/heads/main' && vars.AUTOPILOT != 'off'
+    runs-on: ubuntu-latest
+    timeout-minutes: 200
+    concurrency:                        # a newer run takes over the booking, so there is only ever one chain
+      group: autopilot
+      cancel-in-progress: true
+    permissions:
+      actions: write
+    steps:
+      - name: Wait until the next rebuild is due
+        run: sleep "${{ needs.build.outputs.delay || 600 }}"
+      - name: Book the next run
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run live-board.yml --repo "${{ github.repository }}" --ref main

@@ -150,3 +150,15 @@ def test_botola_history_respects_rate_limit(tmp_path, monkeypatch):
     logs = []
     assert botola.history(seasons=("2020-2021", cur), log=logs.append) == []   # no crash, no calls
     assert any("rate limit" in m for m in logs)
+
+
+def test_next_delay_cadence():
+    from datetime import datetime, timedelta, timezone
+    from football_ai.board import next_delay
+    now = datetime(2026, 12, 19, 12, tzinfo=timezone.utc)
+    up = lambda h: {"kickoff": (now + timedelta(hours=h)).isoformat()}
+    assert next_delay({"live": [{}], "upcoming": []}, now) == 300
+    assert next_delay({"live": [], "upcoming": [up(0.2)]}, now) == 300
+    assert 600 <= next_delay({"live": [], "upcoming": [up(2)]}, now) <= 1800
+    assert next_delay({"live": [], "upcoming": [up(30)]}, now) == 3 * 3600
+    assert next_delay({"live": [], "upcoming": []}, now) == 3 * 3600

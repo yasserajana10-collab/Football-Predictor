@@ -69,7 +69,8 @@ function parseEspn(ev){const c=ev.competitions[0],st=c.status||ev.status||{},ty=
  const side={};for(const t of c.competitors){const s={};for(const x of t.statistics||[])s[x.name]=parseFloat(x.displayValue);
   side[t.homeAway]={id:t.team&&t.team.id,goals:parseInt(t.score||0),shots:s.totalShots,sot:s.shotsOnTarget,reds:0};}
  for(const d of c.details||[])if(d.redCard){for(const k of ['home','away'])if(side[k].id===(d.team||{}).id)side[k].reds++;}
- return {id:String(ev.id),state:ty.state,status:ty.shortDetail||ty.description||'',minute:espnMinute(st),
+ const off=/POSTPONED|CANCEL|ABANDON|SUSPEND/.test(ty.name||'');
+ return {id:String(ev.id),state:off?'off':ty.state,status:ty.shortDetail||ty.description||'',minute:espnMinute(st),
   hg:side.home.goals,ag:side.away.goals,hs:side.home.shots,as:side.away.shots,hsot:side.home.sot,asot:side.away.sot,
   hr:side.home.reds,ar:side.away.reds};}
 function parseTsdb(e){const s=e.strStatus||'NS',live={'1H':1,'HT':1,'2H':1,'ET':1,'LIVE':1}[s];
@@ -93,6 +94,7 @@ function paint(f){
  const card=document.querySelector(`[data-id="${CSS.escape(f.id)}"]`);if(!card)return;
  const live=f.state==='in',fin=f.state==='post';
  const r=live?MB.run(m.lam,m.mu,f):null;
+ if(fin){settle(card,f,m);return;}
  if(card.classList.contains('card')){
   card.querySelector('.js-score').textContent=`${f.hg}–${f.ag}`;
   card.querySelector('.js-min').textContent='● '+(fin?'FT':f.status||Math.round(f.minute)+"'");
@@ -110,7 +112,29 @@ function paint(f){
    (r?` · predicted final <b>${r.pick[0]}</b>`:'');}
   if(r)card.querySelector('.js-bar').innerHTML=bar3(r.result,m.home,m.away);
  }}
-async function tick(){const fs=await fetchAll();fs.forEach(paint);
+// Full time: the match is decided, so the bars become the actual result and the card grades the brain's call.
+function settle(card,f,m){
+ const o=f.hg>f.ag?'home':f.hg===f.ag?'draw':'away',sc=f.hg+'-'+f.ag,one={home:0,draw:0,away:0};one[o]=1;
+ const NAME={home:m.home+' win',draw:'Draw',away:m.away+' win'};
+ const tick=ok=>ok?'<b style="color:#2f9e44">✓</b>':'<b style="color:var(--live)">✗</b>';
+ const verdict=(m.pick?`Brain called <b>${esc(NAME[m.pick])}</b> ${tick(m.pick===o)}`:'')+
+  (m.score?` · predicted score <b>${esc(m.score)}</b> ${tick(m.score===sc)}`:'');
+ if(card.classList.contains('card')){
+  card.classList.add('done');
+  card.querySelector('.js-score').textContent=`${f.hg}–${f.ag}`;
+  card.querySelector('.js-min').textContent='FT';
+  card.querySelector('.js-bar').innerHTML=bar3(one,m.home,m.away);
+  card.querySelector('.js-ng').textContent='Match over';
+  card.querySelector('.js-g10').textContent='—';
+  const ov=card.querySelector('.js-over');if(ov)ov.innerHTML=`<small>Total goals</small><b>${f.hg+f.ag}</b>`;
+  card.querySelector('.js-pred').innerHTML=`Final <b>${f.hg}–${f.ag}</b>`+(verdict?' · '+verdict:'');
+ }else{
+  const tag=card.querySelector('.js-live');
+  tag.innerHTML=`<b style="color:var(--live)">FT ${f.hg}–${f.ag}</b>`+(verdict?' · '+verdict:'');
+ }}
+function recount(){const el=document.querySelector('#livecount');
+ if(el)el.textContent=document.querySelectorAll('.livegrid .card:not(.done)').length;}
+async function tick(){const fs=await fetchAll();fs.forEach(paint);recount();
  const el=document.querySelector('#livestamp');if(el&&fs.length)el.textContent='live scores '+new Date().toLocaleTimeString([], {hour:'2-digit',minute:'2-digit',second:'2-digit'});}
 if(Object.keys(LD).length){tick();setInterval(()=>{if(!document.hidden)tick();},30000);}
 """

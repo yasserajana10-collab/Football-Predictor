@@ -52,6 +52,7 @@ def build(brain, matches, log_predictions: bool = True) -> dict:
                              "over": {k: v["over"] for k, v in p["over_under"].items()},
                              "btts": p["btts"]["yes"], "remaining_xg": p["remaining_xg"],
                              "pre_result": pre["p"] if pre else None, "stats": m.stats,
+                             "pre_score": pre["top_score"] if pre else None,
                              "incidents": [vars(i) for i in m.incidents], "_pred": p, "_live": True})
             elif m.state == "pre":
                 p = brain.predict(home, away, m.neutral, odds=m.odds)
@@ -65,7 +66,8 @@ def build(brain, matches, log_predictions: bool = True) -> dict:
                                  "confidence": p["confidence"]["label"], "form": p["context"]["form"],
                                  "var": p["incidents"]["var"]["any_overturn"],
                                  "penalty": p["incidents"]["penalty"]["any"],
-                                 "trust": p["components"]["weights"], "_pred": p, "_live": False})
+                                 "trust": p["components"]["weights"], "pre_result": p["result"],
+                                 "pre_score": p["pick_score"][0], "_pred": p, "_live": False})
             elif m.state == "post":
                 pre = _logged(brain, home, away)
                 hg, ag = m.home_goals, m.away_goals
@@ -158,6 +160,7 @@ h2{font-size:12px;letter-spacing:.14em;text-transform:uppercase;color:var(--text
 @media (prefers-reduced-motion:reduce){.pulse{animation:none}}
 .livegrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(380px,1fr));gap:14px}
 .card{background:var(--surface-1);border:1px solid var(--line);border-radius:16px;padding:16px 18px;display:block}
+.card.done{opacity:.85}.card.done .js-min{color:var(--text-secondary)}
 .card:hover{border-color:var(--text-secondary)}
 .lg{font-size:11px;letter-spacing:.1em;text-transform:uppercase;color:var(--text-secondary)}
 .minute{color:var(--live);font-weight:700;font-variant-numeric:tabular-nums}
@@ -223,7 +226,7 @@ document.querySelector('#theme').onclick=()=>{const r=document.documentElement;
 if(localStorage.getItem('mb-theme'))document.documentElement.dataset.theme=localStorage.getItem('mb-theme');
 const REFRESH=__REFRESH__;
 if(REFRESH>0){let left=REFRESH;const el=document.querySelector('#count');
- setInterval(()=>{left--;if(el)el.textContent=left+'s';if(left<=0&&!document.hidden)location.reload();},1000);}
+ setInterval(()=>{left--;if(el)el.textContent=left+'s';if(left<=0&&!document.hidden)location.replace(location.pathname+'?t='+Date.now()+location.hash);},1000);}
 """
 
 
@@ -415,6 +418,23 @@ def _track(t):
             f"<div class='lg' style='margin:14px 0 6px'>Learning journal</div><ul class='sub' style='margin:0;padding-left:18px'>{journal}</ul></div></div>")
 
 
+def next_delay(board: dict, now: datetime | None = None) -> int:
+    """Seconds until the autopilot should rebuild: fast while matches are live or about to start, slow otherwise."""
+    now = now or datetime.now(timezone.utc)
+    if board["live"]:
+        return 300
+    ahead = [(datetime.fromisoformat(m["kickoff"]) - now).total_seconds() for m in board["upcoming"]]
+    ahead = [a for a in ahead if a > -3600]
+    if not ahead:
+        return 3 * 3600
+    soon = min(ahead)
+    if soon < 20 * 60:
+        return 300
+    if soon < 3 * 3600:
+        return int(max(600, min(1800, soon - 10 * 60)))
+    return int(min(3 * 3600, soon - 15 * 60))
+
+
 def live_data(board: dict) -> str:
     """Pre-match expected goals + feed ids for the browser-side live engine."""
     from .feeds import ESPN_CODES
@@ -424,8 +444,10 @@ def live_data(board: dict) -> str:
         p = m.get("_pred") or {}
         rates = p.get("pre_match") or ({"lam": m["xg"]["home"], "mu": m["xg"]["away"]} if m.get("xg") else None)
         if src and rates:
+            pr = m.get("pre_result")
             out[m["id"]] = {"src": src, "lam": round(float(rates["lam"]), 4), "mu": round(float(rates["mu"]), 4),
-                            "home": m["home"], "away": m["away"]}
+                            "home": m["home"], "away": m["away"],
+                            "pick": max(pr, key=pr.get) if pr else None, "score": m.get("pre_score")}
     return json.dumps(out).replace("</", "<\\/")
 
 
@@ -448,7 +470,7 @@ def render(board: dict, links: dict, refresh: int = 0, leagues=None) -> str:
 <span style="color:var(--live)">●</span> <span id="livestamp">live scores update every 30 s</span></div></div>
 <div class="chips"><div class="nav"><a class="on" href="index.html">Live board</a><a href="teams.html">Team stats</a></div>
 <span style="width:10px"></span>{chips}<button class="chip" id="theme">Light / dark</button></div></div>
-<h2><span class="pulse"></span>Live now · {len(live)}</h2>{live_html}
+<h2><span class="pulse"></span>Live now · <span id="livecount">{len(live)}</span></h2>{live_html}
 <h2>Coming up · {len(board['upcoming'])}</h2>{_upcoming(board['upcoming'], links)}
 <h2>Results · was the brain right?</h2>{_finished(board['finished'])}
 <h2>Track record</h2>{_track(board['track'])}
