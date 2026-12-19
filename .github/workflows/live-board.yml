@@ -1,10 +1,13 @@
 name: Live board
 
+# Autopilot is PAUSED until GitHub Pages is switched on (free Pages needs a public repo).
+# To launch: make the repo public, Settings -> Pages -> Source: "GitHub Actions", then
+# uncomment the schedule below (or ask Claude to) and press "Run workflow" once.
 on:
-  schedule:
-    - cron: "*/10 11-23 * * 5,6,0,1"   # match windows (UTC), Fri-Mon: every 10 minutes
-    - cron: "17 */3 * * *"              # rest of the week: every 3 hours, keeps learning
-  workflow_dispatch:                    # "Run workflow" button
+  # schedule:
+  #   - cron: "*/10 11-23 * * 5,6,0,1"   # match windows (UTC), Fri-Mon: every 10 minutes
+  #   - cron: "17 */3 * * *"              # rest of the week: every 3 hours, keeps learning
+  workflow_dispatch:                      # "Run workflow" button
 
 permissions:
   contents: read
