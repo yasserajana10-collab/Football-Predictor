@@ -51,6 +51,14 @@ EUROPE = ("ucl", "uel", "uecl")
 TIER_ELO = {"en.1": 1500, "es.1": 1500, "de.1": 1500, "it.1": 1500, "fr.1": 1480, "pt.1": 1440, "nl.1": 1430,
             "be.1": 1400, "tr.1": 1400, "sco.1": 1370, "mar.1": 1340, "other": 1330}
 SQUADS = DATA_DIR / "squads.json"
+# Cross-league games (European cups): backtests show the ratings underrate home advantage on European
+# nights and miss fixture congestion. Both act on goal supremacy (log home rate minus log away rate).
+EUR_HOME = 0.03          # extra log-rate for the home side in a non-neutral cross-league game
+EUR_CONGESTION = 0.025   # per extra match played in the last 14 days (relative to the opponent)
+# The brain forms its own view from raw results and shots. Bookmaker odds are only shown beside it
+# (and scored against it), never mixed in, so every call is the brain's own.
+MARKET_IN_BLEND = False
+BOLD_GAP = 0.3           # points per game: how far below in the table a team must be for a "bold call"
 HEDGE_SEED = DATA_DIR / "hedge_seed.json"   # committed backtest result: starting trust for each brain version
 OUTCOMES = ("home", "draw", "away")
 
@@ -388,11 +396,25 @@ class Brain:
             out["gelo"] = self.gelo.rates(home, away, neutral)
         if self.gxg is not None and self.gxg.has(home) and self.gxg.has(away):
             out["gxg"] = self.gxg.rates(home, away, neutral)
-        if odds and out:
+        if odds and out and MARKET_IN_BLEND:
             out["market"] = mk.rates_from_odds(odds)
         return out
 
-    def rates(self, home: str, away: str, neutral: bool = False, odds: dict | None = None):
+    def recent_load(self, team: str, date=None, days: int = 14) -> int:
+        """Matches a team played (any competition) in the `days` before `date`."""
+        ts = pd.Timestamp(date) if date is not None else pd.Timestamp.now()
+        if ts.tzinfo is not None:
+            ts = ts.tz_convert(None)
+        day, m = ts.normalize(), self.matches
+        recent = m[(m.date < day) & (m.date >= day - pd.Timedelta(days=days))]
+        return int(((recent.home == team) | (recent.away == team)).sum())
+
+    def supremacy_adjust(self, home: str, away: str, neutral: bool, date=None) -> float:
+        """Shift in log supremacy for a cross-league game: European home advantage and fixture congestion."""
+        load = self.recent_load(home, date) - self.recent_load(away, date)
+        return (0.0 if neutral else EUR_HOME) - EUR_CONGESTION * load
+
+    def rates(self, home: str, away: str, neutral: bool = False, odds: dict | None = None, date=None):
         ex = self.expert_rates(home, away, neutral, odds)
         if not ex:
             raise KeyError(f"No model can price {home} v {away} yet (no matches in the data).")
@@ -402,24 +424,28 @@ class Brain:
         w = self.state.weights(tuple(ex), scope)
         lam = math.exp(sum(w[k] * math.log(ex[k][0]) for k in ex))
         mu = math.exp(sum(w[k] * math.log(ex[k][1]) for k in ex))
+        adj = 0.0
+        if scope == "eur" and "market" not in ex:   # the market already prices both effects
+            adj = self.supremacy_adjust(home, away, neutral, date)
+            lam, mu = lam * math.exp(adj), mu * math.exp(-adj)
         base_rho = self.dc[lg_h].rho if "dc" in ex else (self.gdc.rho if self.gdc else -0.05)
         off = self.state.rho_offset_eur if scope == "eur" else self.state.rho_offset
         rho = float(np.clip(base_rho + off, -0.25, 0.25))
         return {"lam": lam, "mu": mu, "rho": rho, "experts": ex, "weights": w,
                 "w_dc": w.get("dc"), "dc": ex.get("dc"), "elo": ex.get("elo"),
-                "league": self.league_of(home), "cross_league": not same, "scope": scope}
+                "league": self.league_of(home), "cross_league": not same, "scope": scope, "adjust": adj}
 
-    def predict(self, home: str, away: str, neutral: bool = False, odds: dict | None = None) -> dict:
+    def predict(self, home: str, away: str, neutral: bool = False, odds: dict | None = None, date=None) -> dict:
         self.ready()
         home, away = self.resolve(home), self.resolve(away)
-        r = self.rates(home, away, neutral, odds)
+        r = self.rates(home, away, neutral, odds, date)
         out = mk.all_markets(r["lam"], r["mu"], r["rho"])
         res = out["result"]
         out["incidents"] = ev.incident_markets(self.state.events, r["lam"], r["mu"], res["home"], res["away"])
         squads = pl.load_squads(SQUADS)
         out["scorers"] = {"home": pl.scorer_markets(home, r["lam"], r["mu"], squads),
                           "away": pl.scorer_markets(away, r["mu"], r["lam"], squads)}
-        out["components"] = {k: r[k] for k in ("dc", "elo", "w_dc", "rho", "league", "cross_league", "experts", "weights", "scope")}
+        out["components"] = {k: r[k] for k in ("dc", "elo", "w_dc", "rho", "league", "cross_league", "experts", "weights", "scope", "adjust")}
         if odds:
             out["market_odds"] = odds
         out["teams"] = {"home": home, "away": away}
@@ -430,7 +456,29 @@ class Brain:
         except Exception:   # stats are a bonus; never block a prediction
             out["season"] = {}
         out["confidence"] = self._confidence(out)
+        out["bold"] = self.bold_call(home, away, res)
         return out
+
+    def bold_call(self, home: str, away: str, result: dict) -> dict | None:
+        """The brain backs the team the league table says is worse (by BOLD_GAP points per game or more).
+
+        Backtest 2025-26 (130 such calls): brain right 42%, table pick right 30%, draws 28%."""
+        if max(result, key=result.get) == "draw":
+            return None
+        try:
+            from . import teamstats
+            sh, sa = teamstats.team_summary(self, home), teamstats.team_summary(self, away)
+        except Exception:
+            return None
+        if not sh or not sa or sh["league"] != sa["league"] or min(sh["p"], sa["p"]) < 5:
+            return None
+        side = "home" if result["home"] > result["away"] else "away"
+        mine, theirs = (sh, sa) if side == "home" else (sa, sh)
+        gap = theirs["ppg"] - mine["ppg"]
+        if gap < BOLD_GAP:
+            return None
+        return {"side": side, "team": mine["team"], "against": theirs["team"], "gap": float(gap),
+                "prob": float(result[side])}
 
     def _context(self, home, away, lg):
         ctx = {"form": {"home": self.form(home), "away": self.form(away)}}
@@ -476,7 +524,7 @@ class Brain:
     # ------------------------------------------------------------------ learning
     def _snapshot(self, home, away, league, date, odds: dict | None = None, neutral: bool = False) -> dict | None:
         try:
-            r = self.rates(home, away, neutral, odds)
+            r = self.rates(home, away, neutral, odds, date)
         except Exception:
             return None
 
@@ -490,12 +538,18 @@ class Brain:
         wm = self.state.weights(tuple(model_keys), r["scope"])
         lm = math.exp(sum(wm[k] * math.log(r["experts"][k][0]) for k in model_keys))
         mm = math.exp(sum(wm[k] * math.log(r["experts"][k][1]) for k in model_keys))
+        if r["scope"] == "eur":
+            a = self.supremacy_adjust(home, away, neutral, date)
+            lm, mm = lm * math.exp(a), mm * math.exp(-a)
         snap = {"id": f"{date}|{home}|{away}", "league": league, "date": str(date)[:10], "home": home,
                 "away": away, "lam": r["lam"], "mu": r["mu"], "p": pb, "p_experts": p_exp,
                 "p_model": probs(lm, mm, r["rho"])[0], "p_over25": o25, "top_score": top, "mode_score": mode,
                 "weights": r["weights"], "cross_league": r["cross_league"], "made_at": datetime.now().isoformat(timespec="seconds"), "graded": False}
         if odds:
             snap["market"] = {k: odds[k] for k in ("home", "draw", "away")}
+        bold = self.bold_call(home, away, pb)
+        if bold:
+            snap["bold"] = bold["side"]
         return snap
 
     def grade(self) -> list[dict]:
@@ -539,7 +593,7 @@ class Brain:
             m = summarise(newly)
             m["date"] = datetime.now().isoformat(timespec="seconds")
             st.metrics_history.append(m)
-            top = sorted(st.weights().items(), key=lambda kv: -kv[1])[:3]
+            top = sorted(st.weights(MODEL_EXPERTS).items(), key=lambda kv: -kv[1])[:3]
             st.journal.append(f"{m['date']}: graded {m['n']} predictions, accuracy {m['accuracy']:.0%}, "
                               f"RPS {m['rps']:.3f}; most trusted: "
                               + ", ".join(f"{EXPERT_NAMES[k]} {v:.0%}" for k, v in top)
@@ -744,7 +798,10 @@ class Brain:
                 kind = "eur" if r.league in EUROPE else "mar" if r.league == "mar.1" else "dom"
                 ref = train[train.league.isin(EUROPE)].tail(600) if kind == "eur" else train[train.league == r.league].tail(760)
                 bp = {"home": (ref.hg > ref.ag).mean(), "draw": (ref.hg == ref.ag).mean(), "away": (ref.hg < ref.ag).mean()}
-                recs.append({"ex": ex, "rho": rho, "hg": r.hg, "ag": r.ag, "kind": kind, "base": bp})
+                recs.append({"ex": ex, "rho": rho, "hg": r.hg, "ag": r.ag, "kind": kind, "base": bp,
+                             "date": r.date, "home": r.home, "away": r.away, "league": r.league,
+                             "neutral": bool(r.neutral),
+                             "sup": self.supremacy_adjust(r.home, r.away, bool(r.neutral), r.date) if kind == "eur" else 0.0})
 
         self._last_recs = recs
         out = {"test_seasons": list(test_seasons)}
@@ -791,16 +848,18 @@ class Brain:
 
     @staticmethod
     def _blend_matrix(r, w, rho_offset: float = 0.0):
-        l = math.exp(sum(w[k] * math.log(r["ex"][k][0]) for k in w))
-        m = math.exp(sum(w[k] * math.log(r["ex"][k][1]) for k in w))
+        sup = r.get("sup", 0.0)
+        l = math.exp(sum(w[k] * math.log(r["ex"][k][0]) for k in w) + sup)
+        m = math.exp(sum(w[k] * math.log(r["ex"][k][1]) for k in w) - sup)
         return mk.score_matrix(l, m, float(np.clip(r["rho"] + rho_offset, -0.25, 0.25)))
 
     @staticmethod
     def _opt_rho_offset(rs, w) -> float:
         """Draw correction (added to rho) that minimises log loss on the given records."""
         keys = list(w)
-        L = np.exp(np.log([[r["ex"][k][0] for k in keys] for r in rs]) @ np.array([w[k] for k in keys]))
-        M = np.exp(np.log([[r["ex"][k][1] for k in keys] for r in rs]) @ np.array([w[k] for k in keys]))
+        S = np.array([r.get("sup", 0.0) for r in rs])
+        L = np.exp(np.log([[r["ex"][k][0] for k in keys] for r in rs]) @ np.array([w[k] for k in keys]) + S)
+        M = np.exp(np.log([[r["ex"][k][1] for k in keys] for r in rs]) @ np.array([w[k] for k in keys]) - S)
         rho = np.array([r["rho"] for r in rs])
         idx = np.array([OUTCOMES.index(outcome_of(r["hg"], r["ag"])) for r in rs])
         grid = np.arange(-0.10, 0.2501, 0.025)
@@ -820,11 +879,12 @@ class Brain:
             return {k: 1 / len(keys) for k in keys}
         L = np.log([[r["ex"][k][0] for k in keys] for r in rs]); M = np.log([[r["ex"][k][1] for k in keys] for r in rs])
         rho = np.array([r["rho"] for r in rs])
+        S = np.array([r.get("sup", 0.0) for r in rs])
         idx = np.array([OUTCOMES.index(outcome_of(r["hg"], r["ag"])) for r in rs])
 
         def loss(z):
             w = np.exp(z - z.max()); w /= w.sum()
-            p = mk.outcome_probs_vec(np.exp(L @ w), np.exp(M @ w), rho)
+            p = mk.outcome_probs_vec(np.exp(L @ w + S), np.exp(M @ w - S), rho)
             return (-np.mean(np.log(np.clip(p[np.arange(len(idx)), idx], 1e-9, None)))
                     + shrink * float(np.sum(w * np.log(w * len(keys) + 1e-12))))
         z = minimize(loss, np.zeros(len(keys)), method="Nelder-Mead", options={"xatol": 1e-3, "fatol": 1e-7}).x

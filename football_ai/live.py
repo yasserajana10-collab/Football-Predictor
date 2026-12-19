@@ -7,7 +7,7 @@ Each minute both teams score with a time-varying, state-dependent Poisson intens
 
 * g(t): goals become more frequent as the match goes on (~55% after the break) plus stoppage time.
 * game state: the trailing side pushes (rate up), the leader sits deeper (rate down), stronger late on.
-* red cards: a side down a man scores ~28% less, its opponent ~22% more (per card).
+* red cards: a side down a man scores ~33% less, its opponent ~50% more (per card).
 * live form: Gamma-Poisson update of each side's attacking multiplier from live xG vs expected.
 """
 from __future__ import annotations
@@ -19,10 +19,11 @@ import numpy as np
 
 from . import markets as mk
 
+# Fitted on 1,383 league matches of 2025-26 (goal + red-card timelines), cross-validated on time halves.
 C_PROFILE = 0.56          # g(t) ∝ 1 + C*t/90  -> ~55.5% of goals in the 2nd half
-STOPPAGE = 5.0            # expected 2nd-half added time (min)
-RED_OWN, RED_OPP = 0.72, 1.22
-TRAIL_BOOST, LEAD_DAMP = 0.14, 0.10
+STOPPAGE = 7.3            # expected 2nd-half added time (min): longer since the stricter added-time rules
+RED_OWN, RED_OPP = 0.67, 1.50
+TRAIL_BOOST, LEAD_DAMP = 0.15, 0.17
 PRIOR_STRENGTH = 4.0      # live-form prior worth ~4 goals of xG
 XG_PER_SHOT, XG_PER_SOT = 0.035, 0.22  # fallback when only shot counts are known
 

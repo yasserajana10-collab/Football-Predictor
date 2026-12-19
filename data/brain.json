@@ -9,12 +9,12 @@
   "draw_lr": 0.003
  },
  "expert_loss": {
-  "dc": 6.067348167425043,
-  "elo": 5.681885954304138,
-  "gdc": 5.627655907461009,
-  "gelo": 4.877281287622892,
-  "gxg": 4.75949917900716,
-  "market": 5.402734099164048
+  "dc": 10.317056952494232,
+  "elo": 9.979977339328945,
+  "gdc": 9.93659614802506,
+  "gelo": 9.225340990553727,
+  "gxg": 9.072705316453423,
+  "market": 9.706349430537696
  },
  "expert_loss_eur": {
   "dc": 4.1422488358885525,
@@ -24,7 +24,7 @@
   "gxg": 2.01570056908151,
   "market": 4.1422488358885525
  },
- "rho_offset": -0.006988406443909008,
+ "rho_offset": -0.006184864402099402,
  "rho_offset_eur": 0.22499999999999995,
  "events": {
   "var_overturn": {
@@ -45,19 +45,19 @@
   },
   "penalty": {
    "sum": 1915.0,
-   "n": 7267
+   "n": 7271
   },
   "red_card": {
-   "sum": 1555.4,
-   "n": 7267
+   "sum": 1558.4,
+   "n": 7271
   },
   "yellow_cards": {
-   "sum": 29874.0,
-   "n": 7267
+   "sum": 29893.0,
+   "n": 7271
   },
   "corners": {
-   "sum": 64880.0,
-   "n": 6587
+   "sum": 64922.0,
+   "n": 6591
   }
  },
  "predictions": [
@@ -2202,7 +2202,15 @@
    "top_score": "1-1",
    "w_dc": 0.4117998875593663,
    "made_at": "2026-12-19T15:28:24",
-   "graded": false
+   "graded": true,
+   "result": "2-1",
+   "outcome": "home",
+   "rps": 0.11003921003521115,
+   "logloss": 0.5611825320563149,
+   "brier": 0.27800884103268175,
+   "correct": true,
+   "exact_hit": false,
+   "o25_brier": 0.1906634493767494
   },
   {
    "id": "2026-12-19|Chelsea FC|Aston Villa FC",
@@ -2717,7 +2725,15 @@
    "top_score": "1-1",
    "w_dc": 0.4117998875593663,
    "made_at": "2026-12-19T15:28:24",
-   "graded": false
+   "graded": true,
+   "result": "2-0",
+   "outcome": "home",
+   "rps": 0.29689325883116835,
+   "logloss": 1.064194076641469,
+   "brier": 0.655825671249856,
+   "correct": false,
+   "exact_hit": false,
+   "o25_brier": 0.3787232588521361
   },
   {
    "id": "2026-12-19|1. FSV Mainz 05|1. FC K\u00f6ln",
@@ -3002,7 +3018,15 @@
    "top_score": "1-1",
    "w_dc": 0.41375238225968675,
    "made_at": "2026-12-19T15:29:09",
-   "graded": false
+   "graded": true,
+   "result": "1-3",
+   "outcome": "away",
+   "rps": 0.16332125883137685,
+   "logloss": 0.717706444820848,
+   "brier": 0.3934269689640271,
+   "correct": true,
+   "exact_hit": false,
+   "o25_brier": 0.22607522900943786
   },
   {
    "id": "2026-12-20|FC Barcelona|Real Sociedad de F\u00fatbol",
@@ -3242,7 +3266,15 @@
    "top_score": "1-1",
    "w_dc": 0.43247507701359594,
    "made_at": "2026-12-19T15:29:18",
-   "graded": false
+   "graded": true,
+   "result": "1-3",
+   "outcome": "away",
+   "rps": 0.1648032929327186,
+   "logloss": 0.7216375515555018,
+   "brier": 0.3963657959418848,
+   "correct": true,
+   "exact_hit": false,
+   "o25_brier": 0.2255709629556987
   },
   {
    "id": "2026-12-19|FC Barcelona|Real Sociedad de F\u00fatbol",
@@ -3758,7 +3790,15 @@
    },
    "cross_league": false,
    "made_at": "2026-12-19T17:31:03",
-   "graded": false
+   "graded": true,
+   "result": "1-1",
+   "outcome": "draw",
+   "rps": 0.136511059613083,
+   "logloss": 1.3421686295081983,
+   "brier": 0.8187316659571391,
+   "correct": false,
+   "exact_hit": true,
+   "o25_brier": 0.2417107644539521
   },
   {
    "id": "2026-12-20|US Sassuolo Calcio|Parma Calcio 1913",
@@ -5513,6 +5553,225 @@
    "cross_league": false,
    "made_at": "2026-12-19T18:31:11",
    "graded": false
+  },
+  {
+   "id": "2027-01-03|Levante UD|Valencia CF",
+   "league": "es.1",
+   "date": "2027-01-03",
+   "home": "Levante UD",
+   "away": "Valencia CF",
+   "lam": 1.3760121424896896,
+   "mu": 1.275655784322965,
+   "p": {
+    "home": 0.3857983532474952,
+    "draw": 0.2750038916090249,
+    "away": 0.33919775514348005
+   },
+   "p_experts": {
+    "dc": {
+     "home": 0.40174022380435487,
+     "draw": 0.2740983878220297,
+     "away": 0.3241613883736153
+    },
+    "elo": {
+     "home": 0.3630529233560285,
+     "draw": 0.2759792915551868,
+     "away": 0.3609677850887847
+    },
+    "gdc": {
+     "home": 0.3884810104689941,
+     "draw": 0.275707298303292,
+     "away": 0.3358116912277138
+    },
+    "gelo": {
+     "home": 0.36169873855789725,
+     "draw": 0.2686381296098148,
+     "away": 0.36966313183228794
+    },
+    "gxg": {
+     "home": 0.4127298225334993,
+     "draw": 0.27852721819938253,
+     "away": 0.30874295926711814
+    }
+   },
+   "p_model": {
+    "home": 0.3857983532474952,
+    "draw": 0.2750038916090249,
+    "away": 0.33919775514348005
+   },
+   "p_over25": 0.49446250680145126,
+   "top_score": "1-1",
+   "mode_score": "1-1",
+   "weights": {
+    "dc": 0.16481621061055496,
+    "elo": 0.18235491343005608,
+    "gdc": 0.1847436557025872,
+    "gelo": 0.2286850584985969,
+    "gxg": 0.2394001617582048
+   },
+   "cross_league": false,
+   "made_at": "2026-12-19T20:57:38",
+   "graded": false
+  },
+  {
+   "id": "2027-01-09|Borussia Dortmund|1. FSV Mainz 05",
+   "league": "de.1",
+   "date": "2027-01-09",
+   "home": "Borussia Dortmund",
+   "away": "1. FSV Mainz 05",
+   "lam": 2.18412131200299,
+   "mu": 0.9567817725090781,
+   "p": {
+    "home": 0.646573818600161,
+    "draw": 0.20663023506003186,
+    "away": 0.14679594633980692
+   },
+   "p_experts": {
+    "dc": {
+     "home": 0.6340382770958225,
+     "draw": 0.21175450992679326,
+     "away": 0.1542072129773842
+    },
+    "elo": {
+     "home": 0.6933224536839288,
+     "draw": 0.18024412524377897,
+     "away": 0.12643342107229216
+    },
+    "gdc": {
+     "home": 0.630814731784296,
+     "draw": 0.2136584617985656,
+     "away": 0.15552680641713823
+    },
+    "gelo": {
+     "home": 0.688451741724434,
+     "draw": 0.1930992513624469,
+     "away": 0.11844900691311902
+    },
+    "gxg": {
+     "home": 0.589201458045463,
+     "draw": 0.22843102323519754,
+     "away": 0.18236751871933937
+    }
+   },
+   "p_model": {
+    "home": 0.646573818600161,
+    "draw": 0.20663023506003186,
+    "away": 0.14679594633980692
+   },
+   "p_over25": 0.60761906800375,
+   "top_score": "2-0",
+   "mode_score": "2-0",
+   "weights": {
+    "dc": 0.16481621061055496,
+    "elo": 0.18235491343005608,
+    "gdc": 0.1847436557025872,
+    "gelo": 0.2286850584985969,
+    "gxg": 0.2394001617582048
+   },
+   "cross_league": false,
+   "made_at": "2026-12-19T20:57:38",
+   "graded": false
+  },
+  {
+   "id": "2027-01-03|Parma Calcio 1913|SSC Napoli",
+   "league": "it.1",
+   "date": "2027-01-03",
+   "home": "Parma Calcio 1913",
+   "away": "SSC Napoli",
+   "lam": 0.8754533179951697,
+   "mu": 1.574382089098067,
+   "p": {
+    "home": 0.20842442663076585,
+    "draw": 0.2542223429431234,
+    "away": 0.5373532304261107
+   },
+   "p_experts": {
+    "dc": {
+     "home": 0.18188251475955014,
+     "draw": 0.27107568241224883,
+     "away": 0.5470418028282011
+    },
+    "elo": {
+     "home": 0.1829254953020228,
+     "draw": 0.22981874485506526,
+     "away": 0.587255759842912
+    },
+    "gdc": {
+     "home": 0.2124440113921524,
+     "draw": 0.27541409638580494,
+     "away": 0.5121418922220424
+    },
+    "gelo": {
+     "home": 0.22040509815239553,
+     "draw": 0.2316435799931231,
+     "away": 0.5479513218544814
+    },
+    "gxg": {
+     "home": 0.2327788427781255,
+     "draw": 0.267725272546956,
+     "away": 0.4994958846749184
+    }
+   },
+   "p_model": {
+    "home": 0.20842442663076585,
+    "draw": 0.2542223429431234,
+    "away": 0.5373532304261107
+   },
+   "p_over25": 0.44325538130046627,
+   "top_score": "0-1",
+   "mode_score": "0-1",
+   "weights": {
+    "dc": 0.16481621061055496,
+    "elo": 0.18235491343005608,
+    "gdc": 0.1847436557025872,
+    "gelo": 0.2286850584985969,
+    "gxg": 0.2394001617582048
+   },
+   "cross_league": false,
+   "made_at": "2026-12-19T20:57:38",
+   "graded": false
+  },
+  {
+   "id": "2026-12-26|CODM de Mekn\u00e8s|Maghreb Fez",
+   "league": "mar.1",
+   "date": "2026-12-26",
+   "home": "CODM de Mekn\u00e8s",
+   "away": "Maghreb Fez",
+   "lam": 1.0298946219904794,
+   "mu": 1.2654494587484628,
+   "p": {
+    "home": 0.29693286242038935,
+    "draw": 0.2899608685445627,
+    "away": 0.41310626903504816
+   },
+   "p_experts": {
+    "gdc": {
+     "home": 0.26661109913259506,
+     "draw": 0.3317378834783533,
+     "away": 0.40165101738905157
+    },
+    "gelo": {
+     "home": 0.3227110227709574,
+     "draw": 0.26030197475567524,
+     "away": 0.41698700247336723
+    }
+   },
+   "p_model": {
+    "home": 0.29693286242038935,
+    "draw": 0.2899608685445627,
+    "away": 0.41310626903504816
+   },
+   "p_over25": 0.40272605160124875,
+   "top_score": "1-1",
+   "mode_score": "1-1",
+   "weights": {
+    "gdc": 0.4468573404717278,
+    "gelo": 0.5531426595282721
+   },
+   "cross_league": false,
+   "made_at": "2026-12-19T20:57:39",
+   "graded": false,
+   "bold": "away"
   }
  ],
  "metrics_history": [
@@ -5576,6 +5835,17 @@
    "mode_score_hit": null,
    "over25_brier": 0.2923087029710515,
    "date": "2026-12-19T17:48:22"
+  },
+  {
+   "n": 5,
+   "rps": 0.1743136160487116,
+   "logloss": 0.8813778469164664,
+   "brier": 0.5084717886291177,
+   "accuracy": 0.6,
+   "exact_score_hit": 0.2,
+   "mode_score_hit": null,
+   "over25_brier": 0.25254873292959484,
+   "date": "2026-12-19T20:57:38"
   }
  ],
  "journal": [
@@ -5585,7 +5855,8 @@
   "2026-12-19T15:29:18: graded 2 predictions, accuracy 50%, RPS 0.266; trust in Dixon-Coles now 43%, draw correction -0.007",
   "2026-12-19T17:31:03: graded 20 predictions, accuracy 60%, RPS 0.159; most trusted: Elo (global) 23%, Dixon-Coles (global) 22%, Betting market 20%; draw correction -0.005",
   "2026-12-19T17:31:12: graded 8 predictions, accuracy 50%, RPS 0.180; most trusted: Elo (global) 23%, Dixon-Coles (global) 22%, Betting market 20%; draw correction -0.008",
-  "2026-12-19T17:48:22: graded 1 predictions, accuracy 100%, RPS 0.198; most trusted: Performance (shots + goals) 20%, Elo (global) 19%, Betting market 17%; draw correction -0.007"
+  "2026-12-19T17:48:22: graded 1 predictions, accuracy 100%, RPS 0.198; most trusted: Performance (shots + goals) 20%, Elo (global) 19%, Betting market 17%; draw correction -0.007",
+  "2026-12-19T20:57:38: graded 5 predictions, accuracy 60%, RPS 0.174; most trusted: Performance (shots + goals) 20%, Elo (global) 19%, Betting market 17%; draw correction -0.006"
  ],
  "backtest": {
   "test_seasons": [
@@ -13340,7 +13611,11 @@
   "401879201",
   "401879199",
   "401882757",
-  "401874973"
+  "401874973",
+  "401875044",
+  "401879200",
+  "401884699",
+  "401882760"
  ],
  "team_map": {
   "360": "Manchester United FC",

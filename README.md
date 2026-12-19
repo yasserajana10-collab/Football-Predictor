@@ -96,8 +96,8 @@ corners. Live mode adds **next goal**, goal in next 10/15 min and rest-of-match 
   weights because unregularised "optimal" weights lost out of sample.
 
 **Live engine**: exact minute-by-minute Markov chain over the scoreline:
-goal rate rises through the match (~55% of goals after half-time), stoppage time,
-**game state** (trailing side pushes, leader sits back), **red cards** (−28% own / +22% opponent per card),
+goal rate rises through the match (~55% of goals after half-time), ~7 minutes of second-half stoppage,
+**game state** (trailing side pushes, leader sits back), **red cards** (−33% own / +50% opponent per card),
 and a Bayesian **live-form** update from xG (or shots / shots on target).
 
 **Incidents (VAR, penalties, cards, corners)**: league-prior rates (Gamma-Poisson), scaled by expected
@@ -138,6 +138,19 @@ Botola Pro, 234 matches (results only, no shot data):
 |---|---|---|---|---|
 | baseline | 38.0% | 0.2183 | 1.097 | – |
 | **blend v3 (shipped)** | **41.5%** | **0.2085** | **1.069** | **18.4%** |
+
+**Brain v3.1 upgrades** (each kept only because it won its backtest):
+* **100% independent.** Bookmaker odds are never mixed into the prediction; they're only shown beside it and
+  scored against it. Every call is the brain's own.
+* **🔥 Bold calls.** When the brain backs the team that is at least 0.3 points per game *lower* in the table,
+  the board flags it. In 2025-26 (130 such calls) the brain was right 42% of the time, the table pick only 30%.
+  The track record keeps a live scorecard for them.
+* **In-play recalibrated** on 1,383 goal and red-card timelines: second-half stoppage is ~7.3 minutes now,
+  leaders sit back harder, and a red card costs ~33% of a side's scoring and gives the opponent ~50% more.
+  Late-game log loss: 85' 0.453 → 0.446, 88' 0.412 → 0.401.
+* **European nights:** extra home advantage and a fixture-congestion penalty for cross-league games
+  (log loss 0.9534 → 0.9506, RPS 0.2083 → 0.2072; the 1X2 hit rate moved 57.1% → 55.9%, within noise).
+* Tested and **rejected**: short-memory "form" ratings, a recalibration layer for league games (no gain).
 
 Botola is the hardest league here to call: lots of draws and evenly matched teams. Blend weights and
 the European draw correction are cross-fitted on time halves (fit on one, scored on the other), so

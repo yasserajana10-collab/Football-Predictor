@@ -162,3 +162,19 @@ def test_next_delay_cadence():
     assert 600 <= next_delay({"live": [], "upcoming": [up(2)]}, now) <= 1800
     assert next_delay({"live": [], "upcoming": [up(30)]}, now) == 3 * 3600
     assert next_delay({"live": [], "upcoming": []}, now) == 3 * 3600
+
+
+def test_bold_call_only_against_the_table():
+    from football_ai.brain import Brain
+    b = Brain.__new__(Brain)
+    rows = {"A": {"team": "A", "league": "x", "p": 10, "ppg": 1.0}, "B": {"team": "B", "league": "x", "p": 10, "ppg": 2.0}}
+    import football_ai.teamstats as ts
+    orig = ts.team_summary
+    ts.team_summary = lambda brain, t: rows[t]
+    try:
+        bold = b.bold_call("A", "B", {"home": 0.45, "draw": 0.27, "away": 0.28})
+        assert bold and bold["team"] == "A" and abs(bold["gap"] - 1.0) < 1e-9
+        assert b.bold_call("A", "B", {"home": 0.25, "draw": 0.27, "away": 0.48}) is None  # backs the table
+        assert b.bold_call("A", "B", {"home": 0.3, "draw": 0.4, "away": 0.3}) is None     # draw pick
+    finally:
+        ts.team_summary = orig

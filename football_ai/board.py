@@ -55,7 +55,7 @@ def build(brain, matches, log_predictions: bool = True) -> dict:
                              "pre_score": pre["top_score"] if pre else None,
                              "incidents": [vars(i) for i in m.incidents], "_pred": p, "_live": True})
             elif m.state == "pre":
-                p = brain.predict(home, away, m.neutral, odds=m.odds)
+                p = brain.predict(home, away, m.neutral, odds=m.odds, date=m.kickoff)
                 if log_predictions:
                     snap = brain._snapshot(home, away, m.league, m.kickoff.date(), odds=m.odds, neutral=m.neutral)
                     if snap and snap["id"] not in {x["id"] for x in brain.state.predictions}:
@@ -67,7 +67,7 @@ def build(brain, matches, log_predictions: bool = True) -> dict:
                                  "var": p["incidents"]["var"]["any_overturn"],
                                  "penalty": p["incidents"]["penalty"]["any"],
                                  "trust": p["components"]["weights"], "pre_result": p["result"],
-                                 "pre_score": p["pick_score"][0], "_pred": p, "_live": False})
+                                 "pre_score": p["pick_score"][0], "bold": p.get("bold"), "_pred": p, "_live": False})
             elif m.state == "post":
                 pre = _logged(brain, home, away)
                 hg, ag = m.home_goals, m.away_goals
@@ -77,7 +77,8 @@ def build(brain, matches, log_predictions: bool = True) -> dict:
                 if pre:
                     pick = max(pre["p"], key=pre["p"].get)
                     entry.update(pre_result=pre["p"], pick=pick, correct=pick == outcome,
-                                 top_score=pre["top_score"], exact_hit=pre["top_score"] == f"{hg}-{ag}")
+                                 top_score=pre["top_score"], exact_hit=pre["top_score"] == f"{hg}-{ag}",
+                                 bold=pre.get("bold"))
                 finished.append(entry)
         except Exception as exc:  # one bad match must never take the board down
             problems.append(f"{home} v {away}: {exc}")
@@ -100,11 +101,11 @@ def track_record(brain) -> dict:
     from .brain import EUROPE, EUROPE_EXPERTS, EXPERT_NAMES, MODEL_EXPERTS, rps
     st = brain.state
     graded = [p for p in st.predictions if p.get("graded")]
-    trust = st.weights(MODEL_EXPERTS + ("market",))
+    trust = st.weights(MODEL_EXPERTS)
     top = max(trust, key=trust.get)
     out = {"graded": len(graded), "pending": sum(1 for p in st.predictions if not p.get("graded")),
            "trust": trust, "top_expert": EXPERT_NAMES[top], "top_trust": trust[top],
-           "trust_eur": st.weights(EUROPE_EXPERTS + ("market",), "eur"),
+           "trust_eur": st.weights(EUROPE_EXPERTS, "eur"),
            "brain_version": st.brain_version, "rho_offset": st.rho_offset,
            "incident_evidence": st.events.get("penalty", {}).get("n", 0),
            "journal": st.journal[-4:], "backtest": {k: st.backtest.get(k) for k in ("blend", "base")},
@@ -116,6 +117,9 @@ def track_record(brain) -> dict:
         eur = [p for p in graded if p.get("league") in EUROPE]
         if eur:
             out.update(eur_n=len(eur), eur_accuracy=float(np.mean([p["correct"] for p in eur])))
+    bold = [p for p in graded if p.get("bold")]
+    if bold:
+        out["bold"] = {"n": len(bold), "hits": sum(p["outcome"] == p["bold"] for p in bold)}
     # Model vs bookmakers on the same matches: the honest test of "can it beat the market?"
     vs = [p for p in graded if p.get("market") and p.get("p_model")]
     if vs:
@@ -160,7 +164,7 @@ h2{font-size:12px;letter-spacing:.14em;text-transform:uppercase;color:var(--text
 @media (prefers-reduced-motion:reduce){.pulse{animation:none}}
 .livegrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(380px,1fr));gap:14px}
 .card{background:var(--surface-1);border:1px solid var(--line);border-radius:16px;padding:16px 18px;display:block}
-.card.done{opacity:.85}.card.done .js-min{color:var(--text-secondary)}
+.card.done{opacity:.85}.bold{color:#e8590c}.card.done .js-min{color:var(--text-secondary)}
 .card:hover{border-color:var(--text-secondary)}
 .lg{font-size:11px;letter-spacing:.1em;text-transform:uppercase;color:var(--text-secondary)}
 .minute{color:var(--live);font-weight:700;font-variant-numeric:tabular-nums}
@@ -305,13 +309,22 @@ def _upcoming(rows, links):
             top = m["pick_score"]
             out.append(f"""<a class="row" href="{links[m['id']]}" data-league="{m['league']}" data-id="{E(m['id'])}">
 <span data-utc="{m['kickoff']}" class="sub">{m['kickoff'][11:16]}</span>
-<span class="teams"><div>{E(m['home'])}</div><div>{E(m['away'])}</div><small>{E(m['league_name'])} · predicted <b>{top[0]}</b> ({pct(top[1])}){_mkt(m)}<br><span class="js-live"></span></small></span>
+<span class="teams"><div>{E(m['home'])}</div><div>{E(m['away'])}</div><small>{E(m['league_name'])} · predicted <b>{top[0]}</b> ({pct(top[1])}){_mkt(m)}{_bold(m)}<br><span class="js-live"></span></small></span>
 <span class="js-bar">{_bar3(m['result'], m['home'], m['away'])}</span>
 <span class="n">{m['xg']['home']:.2f}<small>{m['xg']['away']:.2f}</small></span>
 <span class="n opt">{pct(m['over25'])}</span><span class="n opt">{pct(m['btts'])}</span><span class="sub">›</span></a>""")
         out.append("</div>")
     out.append("</div>")
     return "".join(out)
+
+
+def _bold(m):
+    b = m.get("bold")
+    if not b:
+        return ""
+    return (f"<br><span class='bold' data-tip='The brain backs the team lower in the table. Last season these calls "
+            f"were right 42% of the time; the table pick only 30%.'>🔥 Bold call: brain backs <b>{E(b['team'])}</b> "
+            f"against the table ({b['gap']:.1f} pts/game behind {E(b['against'])})</span>")
 
 
 def _mkt(m):
@@ -330,7 +343,8 @@ def _finished(rows):
         if "pick" in m:
             pick_name = {"home": m["home"], "away": m["away"], "draw": "Draw"}[m["pick"]]
             verdict = (f"<span class='badge {'ok' if m['correct'] else 'no'}'>{'✓ called it' if m['correct'] else '✗ missed'}</span>"
-                       + (" <span class='badge ok'>exact score!</span>" if m.get("exact_hit") else ""))
+                       + (" <span class='badge ok'>exact score!</span>" if m.get("exact_hit") else "")
+                       + (" <span class='badge'>🔥 bold</span>" if m.get("bold") else ""))
             said = f"<div class='sub' style='margin-top:6px'>Model said: {E(pick_name)} {pct(m['pre_result'][m['pick']])} · predicted {m['top_score']}</div>"
         else:
             verdict, said = "<span class='badge'>no pre-match log</span>", ""
@@ -394,6 +408,13 @@ def _vs_market(t):
             f"</div><div class='sub' style='margin-top:8px'>{'The model is ahead of the market so far. Small samples lie: give it a season.' if win else 'The market is still ahead, as it is for almost every model. Lower RPS = better.'}</div></div>")
 
 
+def _bold_kpi(t):
+    b = t.get("bold")
+    live = f"{b['hits']}/{b['n']}" if b else "—"
+    return (f"<div class='kpi'><small class='sub'>🔥 Bold calls (brain vs the table)</small><b>{live}</b>"
+            f"<span class='sub'>live so far · backtest: brain 42%, table 30% (130 calls)</span></div>")
+
+
 def _track(t):
     bt = (t.get("backtest") or {}).get("blend") or {}
     base = (t.get("backtest") or {}).get("base") or {}
@@ -405,7 +426,8 @@ def _track(t):
             f"<div class='kpi'><small class='sub'>Backtest accuracy</small><b>{pct(bt.get('accuracy', 0), 1) if bt else '—'}</b>"
             f"<span class='sub'>baseline {pct(base.get('accuracy', 0), 1) if base else '—'} · {bt.get('n', 0)} matches</span></div>"
             f"<div class='kpi'><small class='sub'>Brain v{t.get('brain_version', 1)} · most trusted expert</small>"
-            f"<b>{pct(t['top_trust'])}</b><span class='sub'>{E(t['top_expert'])} · draw corr {t['rho_offset']:+.3f}</span></div></div>")
+            f"<b>{pct(t['top_trust'])}</b><span class='sub'>{E(t['top_expert'])} · draw corr {t['rho_offset']:+.3f}</span></div>"
+            + _bold_kpi(t) + "</div>")
     kpis += _vs_market(t) + _trust(t)
     journal = "".join(f"<li>{E(j)}</li>" for j in t.get("journal", []))
     return (kpis + "<div class='two'><div class='card'><div class='lg' style='margin-bottom:8px'>Is it honest? Calibration</div>"
@@ -475,7 +497,7 @@ def render(board: dict, links: dict, refresh: int = 0, leagues=None) -> str:
 <h2>Results · was the brain right?</h2>{_finished(board['finished'])}
 <h2>Track record</h2>{_track(board['track'])}
 {problems}
-<p class="note">Educational model: five experts (Dixon-Coles and Elo per league and across Europe, plus the betting market)
+<p class="note">Educational model, 100% its own view: five experts (Dixon-Coles and Elo per league and across Europe, plus a shots-based performance rating; bookmaker odds are only shown beside it, never mixed in)
 weighted by how well each has predicted lately; in-play Markov chain; live data from ESPN's public scoreboard.
 Probabilities, not promises. Click any match for its full dashboard (exact-score grid, scorers, VAR, cards, corners, HT/FT, handicaps).</p>
 </div></div><div class="tip"></div><script id="live-data" type="application/json">{live_data(board)}</script>
