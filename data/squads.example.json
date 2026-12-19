@@ -1,0 +1,8 @@
+{
+  "_how_to_use": "Copy to data/squads.json and fill with real players. Give xg90 (expected goals per 90, penalties included) OR share (fraction of team goals). minutes = expected minutes this match. Exact team names: run `python -m football_ai teams`.",
+  "Arsenal FC": [
+    {"name": "Your striker", "pos": "FW", "xg90": 0.55, "minutes": 85},
+    {"name": "Your winger", "pos": "FW", "xg90": 0.32, "minutes": 80},
+    {"name": "Your no. 10", "pos": "MF", "share": 0.10, "minutes": 90}
+  ]
+}

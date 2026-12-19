@@ -1,0 +1,377 @@
+"""Live board: live matches, upcoming fixtures and recent results with the brain's predictions."""
+from __future__ import annotations
+
+import html
+import json
+from datetime import datetime, timezone
+
+import numpy as np
+
+from . import live as lv
+from .data import LEAGUES
+
+E = html.escape
+LEAGUE_SHORT = {"en.1": "Premier League", "de.1": "Bundesliga", "es.1": "La Liga", "it.1": "Serie A", "fr.1": "Ligue 1"}
+
+
+def _logged(brain, home, away):
+    for p in reversed(brain.state.predictions):
+        if p["home"] == home and p["away"] == away:
+            return p
+    return None
+
+
+def build(brain, matches, log_predictions: bool = True) -> dict:
+    """Turn feed matches into board entries with predictions. Logs pre-match forecasts for grading."""
+    live, upcoming, finished, problems = [], [], [], []
+    for m in matches:
+        try:
+            home, away = brain.resolve_feed(m.home), brain.resolve_feed(m.away)
+        except KeyError:
+            problems.append(f"{m.home} v {m.away}: team not in model data")
+            continue
+        base = {"id": m.id, "league": m.league, "league_name": LEAGUE_SHORT.get(m.league, m.league),
+                "kickoff": m.kickoff.isoformat(), "home": home, "away": away, "status": m.status,
+                "feed_home": m.home, "feed_away": m.away}
+        try:
+            if m.state == "in":
+                st = lv.LiveState(minute=m.minute, home_goals=m.home_goals, away_goals=m.away_goals,
+                                  home_reds=m.home_reds, away_reds=m.away_reds,
+                                  home_shots=_i(m.stats["home"].get("shots")), away_shots=_i(m.stats["away"].get("shots")),
+                                  home_sot=_i(m.stats["home"].get("sot")), away_sot=_i(m.stats["away"].get("sot")))
+                if "half" in m.status.lower() and "time" in m.status.lower():
+                    st.minute = 45
+                p = brain.live(home, away, st)
+                pre = _logged(brain, home, away)
+                live.append({**base, "minute": st.minute, "score": [m.home_goals, m.away_goals],
+                             "result": p["result"], "top_scores": p["exact_scores"][:4],
+                             "next_goal": p["next_goal"], "goal_next_10": p["goal_next_10"],
+                             "over": {k: v["over"] for k, v in p["over_under"].items()},
+                             "btts": p["btts"]["yes"], "remaining_xg": p["remaining_xg"],
+                             "pre_result": pre["p"] if pre else None, "stats": m.stats,
+                             "incidents": [vars(i) for i in m.incidents], "_pred": p, "_live": True})
+            elif m.state == "pre":
+                p = brain.predict(home, away)
+                if log_predictions:
+                    snap = brain._snapshot(home, away, m.league, m.kickoff.date())
+                    if snap and snap["id"] not in {x["id"] for x in brain.state.predictions}:
+                        brain.state.predictions.append(snap)
+                upcoming.append({**base, "result": p["result"], "xg": p["expected_goals"],
+                                 "top_scores": p["exact_scores"][:3], "over25": p["over_under"]["2.5"]["over"],
+                                 "btts": p["btts"]["yes"], "first_goal": p["first_goal"],
+                                 "confidence": p["confidence"]["label"], "form": p["context"]["form"],
+                                 "var": p["incidents"]["var"]["any_overturn"],
+                                 "penalty": p["incidents"]["penalty"]["any"], "_pred": p, "_live": False})
+            elif m.state == "post":
+                pre = _logged(brain, home, away)
+                hg, ag = m.home_goals, m.away_goals
+                outcome = "home" if hg > ag else "draw" if hg == ag else "away"
+                entry = {**base, "score": [hg, ag], "outcome": outcome,
+                         "incidents": [vars(i) for i in m.incidents]}
+                if pre:
+                    pick = max(pre["p"], key=pre["p"].get)
+                    entry.update(pre_result=pre["p"], pick=pick, correct=pick == outcome,
+                                 top_score=pre["top_score"], exact_hit=pre["top_score"] == f"{hg}-{ag}")
+                finished.append(entry)
+        except Exception as exc:  # one bad match must never take the board down
+            problems.append(f"{home} v {away}: {exc}")
+    if log_predictions:
+        brain.state.save(brain.state_path)
+    return {"generated": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+            "live": live, "upcoming": upcoming, "finished": finished[::-1], "problems": problems,
+            "track": track_record(brain)}
+
+
+def _i(v):
+    return None if v is None else int(v)
+
+
+def track_record(brain) -> dict:
+    st = brain.state
+    graded = [p for p in st.predictions if p.get("graded")]
+    out = {"graded": len(graded), "pending": sum(1 for p in st.predictions if not p.get("graded")),
+           "weight_dc": st.weight_dc(), "rho_offset": st.rho_offset,
+           "incident_evidence": st.events.get("penalty", {}).get("n", 0),
+           "journal": st.journal[-4:], "backtest": {k: st.backtest.get(k) for k in ("blend", "base")},
+           "calibration": st.backtest.get("calibration", [])}
+    if graded:
+        out.update(accuracy=float(np.mean([p["correct"] for p in graded])),
+                   rps=float(np.mean([p["rps"] for p in graded])),
+                   exact=float(np.mean([p["exact_hit"] for p in graded])))
+    return out
+
+
+def to_json(board: dict) -> str:
+    clean = {k: ([{kk: vv for kk, vv in e.items() if not kk.startswith("_")} for e in v]
+                 if isinstance(v, list) and v and isinstance(v[0], dict) else v) for k, v in board.items()}
+    return json.dumps(clean, default=float)
+
+
+# ----------------------------------------------------------------------------- HTML
+CSS = """
+.viz-root{color-scheme:dark;--surface-0:#0e0e0e;--surface-1:#181818;--surface-2:#202020;--line:#2a2a2a;
+ --text-primary:#efefef;--text-secondary:#9c9c9c;--home:#338ced;--away:#e76624;--draw:#5c5c5c;--track:#262626;
+ --live:#dc3c3d;--good:#0aac23;}
+:root[data-theme="light"] .viz-root{color-scheme:light;--surface-0:#f4f4f2;--surface-1:#ffffff;--surface-2:#f7f7f5;
+ --line:#e2e2de;--text-primary:#191919;--text-secondary:#666;--home:#257de0;--away:#f47230;--draw:#b9b9b4;--track:#ececea;}
+*{box-sizing:border-box}body{margin:0}a{color:inherit;text-decoration:none}
+.viz-root{font:14px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;background:var(--surface-0);
+ color:var(--text-primary);min-height:100vh;padding:24px}
+.wrap{max-width:1280px;margin:0 auto}
+.top{display:flex;align-items:center;justify-content:space-between;gap:16px;flex-wrap:wrap;margin-bottom:22px}
+.brand{font-weight:800;font-size:22px;letter-spacing:-.02em}.brand span{color:var(--text-secondary);font-weight:500}
+.chips{display:flex;gap:6px;flex-wrap:wrap}
+.chip{border:1px solid var(--line);background:var(--surface-1);color:var(--text-primary);border-radius:99px;
+ padding:6px 12px;font:inherit;font-size:12px;cursor:pointer}
+.chip.on{background:var(--text-primary);color:var(--surface-0);border-color:var(--text-primary)}
+.meta{color:var(--text-secondary);font-size:12px}
+h2{font-size:12px;letter-spacing:.14em;text-transform:uppercase;color:var(--text-secondary);margin:30px 0 12px;
+ font-weight:650;display:flex;align-items:center;gap:8px}
+.pulse{width:9px;height:9px;border-radius:50%;background:var(--live);box-shadow:0 0 0 0 rgba(220,60,61,.6);
+ animation:p 1.6s infinite}@keyframes p{70%{box-shadow:0 0 0 8px rgba(220,60,61,0)}100%{box-shadow:0 0 0 0 rgba(220,60,61,0)}}
+@media (prefers-reduced-motion:reduce){.pulse{animation:none}}
+.livegrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(380px,1fr));gap:14px}
+.card{background:var(--surface-1);border:1px solid var(--line);border-radius:16px;padding:16px 18px;display:block}
+.card:hover{border-color:var(--text-secondary)}
+.lg{font-size:11px;letter-spacing:.1em;text-transform:uppercase;color:var(--text-secondary)}
+.minute{color:var(--live);font-weight:700;font-variant-numeric:tabular-nums}
+.sb{display:grid;grid-template-columns:1fr auto 1fr;align-items:center;gap:10px;margin:10px 0 12px}
+.sb .t{font-weight:700;font-size:16px;line-height:1.2}.sb .t.a{text-align:right}
+.sb .s{font-size:34px;font-weight:800;font-variant-numeric:tabular-nums;letter-spacing:-.02em}
+.bar3{display:flex;gap:2px;height:10px}
+.bar3 div{height:100%}.bar3 div:first-child{border-radius:4px 0 0 4px}.bar3 div:last-child{border-radius:0 4px 4px 0}
+.l3{display:flex;justify-content:space-between;font-size:12px;margin-top:5px;font-variant-numeric:tabular-nums}
+.l3 b{font-size:15px}
+.kv{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-top:12px}
+.kv div{background:var(--surface-2);border-radius:10px;padding:8px 10px}
+.kv small{display:block;color:var(--text-secondary);font-size:11px}.kv b{font-variant-numeric:tabular-nums}
+.stat{display:grid;grid-template-columns:34px 1fr 90px 1fr 34px;align-items:center;gap:6px;font-size:12px;
+ font-variant-numeric:tabular-nums;margin-top:5px}
+.stat .lbl{text-align:center;color:var(--text-secondary)}
+.half{height:6px;background:var(--track);border-radius:3px;overflow:hidden;display:flex}
+.half.l{justify-content:flex-end}.half i{display:block;height:100%;border-radius:3px}
+.tl{margin-top:10px;font-size:12px;color:var(--text-secondary);display:flex;flex-wrap:wrap;gap:4px 12px}
+.sub{color:var(--text-secondary);font-size:12px}
+.rows{background:var(--surface-1);border:1px solid var(--line);border-radius:16px;overflow:hidden}
+.day{padding:10px 18px;font-size:12px;font-weight:650;color:var(--text-secondary);background:var(--surface-2);
+ border-bottom:1px solid var(--line)}
+.row{display:grid;grid-template-columns:62px minmax(200px,1.3fr) minmax(220px,1.4fr) 70px 64px 64px 22px;gap:14px;
+ align-items:center;padding:11px 18px;border-bottom:1px solid var(--line);font-variant-numeric:tabular-nums}
+.row:hover{background:var(--surface-2)}
+.row .teams div{font-weight:600}.row .teams small{color:var(--text-secondary)}
+.row .n{text-align:right}.row .n small{display:block;color:var(--text-secondary);font-size:11px}
+.hdr{font-size:11px;color:var(--text-secondary);text-transform:uppercase;letter-spacing:.08em;padding:8px 18px}
+.res{display:grid;grid-template-columns:repeat(auto-fill,minmax(290px,1fr));gap:10px}
+.res .card{padding:12px 14px}
+.badge{display:inline-block;font-size:11px;font-weight:700;padding:2px 8px;border-radius:99px;background:var(--track)}
+.badge.ok{color:var(--good)}.badge.no{color:var(--text-secondary)}
+.kpis{display:grid;grid-template-columns:repeat(4,1fr);gap:12px}
+.kpi{background:var(--surface-1);border:1px solid var(--line);border-radius:16px;padding:16px 18px}
+.kpi b{display:block;font-size:30px;font-weight:780;letter-spacing:-.02em;font-variant-numeric:tabular-nums}
+.two{display:grid;grid-template-columns:1.1fr 1fr;gap:14px;margin-top:14px}
+@media (max-width:900px){.row{grid-template-columns:52px 1fr 1fr;}.row .opt{display:none}.kpis,.two{grid-template-columns:1fr 1fr}}
+.empty{padding:22px;color:var(--text-secondary);text-align:center}
+.tip{position:fixed;pointer-events:none;background:var(--text-primary);color:var(--surface-1);padding:6px 9px;
+ border-radius:6px;font-size:12px;opacity:0;z-index:9}
+.note{color:var(--text-secondary);font-size:12px;line-height:1.6;margin-top:26px}
+.hidden{display:none!important}
+"""
+
+JS = """
+const tip=document.querySelector('.tip');
+document.querySelectorAll('[data-tip]').forEach(el=>{
+ el.addEventListener('mousemove',e=>{tip.textContent=el.dataset.tip;tip.style.opacity=1;
+  tip.style.left=(e.clientX+12)+'px';tip.style.top=(e.clientY+12)+'px';});
+ el.addEventListener('mouseleave',()=>tip.style.opacity=0);});
+document.querySelectorAll('[data-utc]').forEach(el=>{const d=new Date(el.dataset.utc);
+ el.textContent=el.dataset.fmt==='day'?d.toLocaleDateString([], {weekday:'long',day:'numeric',month:'long'})
+ :d.toLocaleTimeString([], {hour:'2-digit',minute:'2-digit'});});
+const key='mb-league';const set=lg=>{localStorage.setItem(key,lg);
+ document.querySelectorAll('.chip').forEach(c=>c.classList.toggle('on',c.dataset.lg===lg));
+ document.querySelectorAll('[data-league]').forEach(el=>el.classList.toggle('hidden',lg!=='all'&&el.dataset.league!==lg));
+ document.querySelectorAll('.daygroup').forEach(g=>g.classList.toggle('hidden',!g.querySelector('[data-league]:not(.hidden)')));};
+document.querySelectorAll('.chip[data-lg]').forEach(c=>c.onclick=()=>set(c.dataset.lg));
+set(localStorage.getItem(key)||'all');
+document.querySelector('#theme').onclick=()=>{const r=document.documentElement;
+ r.dataset.theme=r.dataset.theme==='light'?'dark':'light';localStorage.setItem('mb-theme',r.dataset.theme);};
+if(localStorage.getItem('mb-theme'))document.documentElement.dataset.theme=localStorage.getItem('mb-theme');
+const REFRESH=__REFRESH__;
+if(REFRESH>0){let left=REFRESH;const el=document.querySelector('#count');
+ setInterval(()=>{left--;if(el)el.textContent=left+'s';if(left<=0&&!document.hidden)location.reload();},1000);}
+"""
+
+
+def pct(p, d=0):
+    return f"{100 * p:.{d}f}%"
+
+
+def _bar3(r, home, away, labels=True):
+    s = (f"<div class='bar3'><div style='flex:{r['home']:.4f};background:var(--home)' data-tip='{E(home)} {pct(r['home'], 1)}'></div>"
+         f"<div style='flex:{r['draw']:.4f};background:var(--draw)' data-tip='Draw {pct(r['draw'], 1)}'></div>"
+         f"<div style='flex:{r['away']:.4f};background:var(--away)' data-tip='{E(away)} {pct(r['away'], 1)}'></div></div>")
+    if labels:
+        s += (f"<div class='l3'><span><b>{pct(r['home'])}</b> home</span><span><b>{pct(r['draw'])}</b> draw</span>"
+              f"<span><b>{pct(r['away'])}</b> away</span></div>")
+    return s
+
+
+def _stat(label, h, a, fmt="{:.0f}"):
+    if h is None or a is None:
+        return ""
+    tot = (h + a) or 1
+    return (f"<div class='stat'><span>{fmt.format(h)}</span><div class='half l'><i style='width:{100 * h / tot:.0f}%;background:var(--home)'></i></div>"
+            f"<span class='lbl'>{label}</span><div class='half'><i style='width:{100 * a / tot:.0f}%;background:var(--away)'></i></div>"
+            f"<span style='text-align:right'>{fmt.format(a)}</span></div>")
+
+
+ICON = {"goal": "⚽", "penalty_goal": "⚽ (pen)", "own_goal": "⚽ (og)", "red": "🟥", "yellow": "🟨", "penalty_miss": "✖ pen"}
+
+
+def _timeline(incs, home, away):
+    keep = [i for i in incs if i["kind"] != "yellow"][-8:]
+    if not keep:
+        return ""
+    return "<div class='tl'>" + "".join(
+        f"<span>{ICON.get(i['kind'], '')} {i['minute']:.0f}' {E((i['player'] or (home if i['side'] == 'home' else away)).split(',')[0])}</span>"
+        for i in keep) + "</div>"
+
+
+def _live_card(m, link):
+    r, ng = m["result"], m["next_goal"]
+    pre = (f"<div class='sub' style='margin-top:6px'>Pre-match: {pct(m['pre_result']['home'])} / {pct(m['pre_result']['draw'])} / "
+           f"{pct(m['pre_result']['away'])}</div>") if m.get("pre_result") else ""
+    scores = " · ".join(f"<b>{s}</b> {pct(p)}" for s, p in m["top_scores"][:3])
+    st = m["stats"]
+    stats = (_stat("Shots", st["home"].get("shots"), st["away"].get("shots"))
+             + _stat("On target", st["home"].get("sot"), st["away"].get("sot"))
+             + _stat("Corners", st["home"].get("corners"), st["away"].get("corners"))
+             + _stat("Possession", st["home"].get("possession"), st["away"].get("possession"), "{:.0f}%"))
+    nxt_over = next((k for k, v in m["over"].items() if float(k) > sum(m["score"])), None)
+    over_txt = f"<div><small>Over {nxt_over}</small><b>{pct(m['over'][nxt_over])}</b></div>" if nxt_over else ""
+    return f"""<a class="card" href="{link}" data-league="{m['league']}">
+<div style="display:flex;justify-content:space-between"><span class="lg">{E(m['league_name'])}</span>
+<span class="minute">● {E(m['status'] or str(int(m['minute'])) + "'")}</span></div>
+<div class="sb"><div class="t">{E(m['home'])}</div><div class="s">{m['score'][0]}–{m['score'][1]}</div><div class="t a">{E(m['away'])}</div></div>
+{_bar3(r, m['home'], m['away'])}{pre}
+<div class="kv"><div><small>Next goal home · away</small><b><span style="color:var(--home)">●</span> {pct(ng['home'])} · <span style="color:var(--away)">●</span> {pct(ng['away'])}</b></div>
+<div><small>Goal next 10'</small><b>{pct(m['goal_next_10'])}</b></div>{over_txt}</div>
+<div class="sub" style="margin-top:10px">Most likely final: {scores}</div>
+{stats}{_timeline(m['incidents'], m['home'], m['away'])}</a>"""
+
+
+def _upcoming(rows, links):
+    if not rows:
+        return "<div class='rows'><div class='empty'>No fixtures in the window.</div></div>"
+    days, out = {}, []
+    for m in rows:
+        days.setdefault(m["kickoff"][:10], []).append(m)
+    out.append("<div class='rows'><div class='hdr row' style='padding:8px 18px'><span>Time</span><span>Match</span>"
+               "<span>Win / draw / win</span><span class='n'>xG</span><span class='n opt'>O2.5</span>"
+               "<span class='n opt'>BTTS</span><span></span></div>")
+    for d, ms in days.items():
+        out.append(f"<div class='daygroup'><div class='day' data-utc='{ms[0]['kickoff']}' data-fmt='day'>{d}</div>")
+        for m in ms:
+            top = m["top_scores"][0]
+            out.append(f"""<a class="row" href="{links[m['id']]}" data-league="{m['league']}">
+<span data-utc="{m['kickoff']}" class="sub">{m['kickoff'][11:16]}</span>
+<span class="teams"><div>{E(m['home'])}</div><div>{E(m['away'])}</div><small>{E(m['league_name'])} · likely {top[0]} ({pct(top[1])})</small></span>
+<span>{_bar3(m['result'], m['home'], m['away'])}</span>
+<span class="n">{m['xg']['home']:.2f}<small>{m['xg']['away']:.2f}</small></span>
+<span class="n opt">{pct(m['over25'])}</span><span class="n opt">{pct(m['btts'])}</span><span class="sub">›</span></a>""")
+        out.append("</div>")
+    out.append("</div>")
+    return "".join(out)
+
+
+def _finished(rows):
+    if not rows:
+        return "<div class='rows'><div class='empty'>No recent results in the window.</div></div>"
+    cards = []
+    for m in rows[:24]:
+        if "pick" in m:
+            pick_name = {"home": m["home"], "away": m["away"], "draw": "Draw"}[m["pick"]]
+            verdict = (f"<span class='badge {'ok' if m['correct'] else 'no'}'>{'✓ called it' if m['correct'] else '✗ missed'}</span>"
+                       + (" <span class='badge ok'>exact score!</span>" if m.get("exact_hit") else ""))
+            said = f"<div class='sub' style='margin-top:6px'>Model said: {E(pick_name)} {pct(m['pre_result'][m['pick']])} · likely {m['top_score']}</div>"
+        else:
+            verdict, said = "<span class='badge'>no pre-match log</span>", ""
+        cards.append(f"""<div class="card" data-league="{m['league']}"><div style="display:flex;justify-content:space-between">
+<span class="lg">{E(m['league_name'])}</span>{verdict}</div>
+<div class="sb" style="margin:8px 0 0"><div class="t" style="font-size:14px">{E(m['home'])}</div>
+<div class="s" style="font-size:24px">{m['score'][0]}–{m['score'][1]}</div><div class="t a" style="font-size:14px">{E(m['away'])}</div></div>{said}</div>""")
+    return "<div class='res'>" + "".join(cards) + "</div>"
+
+
+def _calibration_svg(cal):
+    if not cal:
+        return "<div class='sub'>Run <code>tune</code> or <code>backtest</code> to build the calibration chart.</div>"
+    W, H, P = 360, 260, 34
+    sx = lambda v: P + v * (W - P - 10)
+    sy = lambda v: H - P - v * (H - P - 10)
+    grid = "".join(f"<line x1='{sx(v)}' y1='{sy(0)}' x2='{sx(v)}' y2='{sy(1)}' stroke='var(--line)'/>"
+                   f"<text x='{sx(v)}' y='{H - 14}' font-size='10' text-anchor='middle' fill='var(--text-secondary)'>{int(v * 100)}%</text>"
+                   f"<text x='{P - 6}' y='{sy(v) + 3}' font-size='10' text-anchor='end' fill='var(--text-secondary)'>{int(v * 100)}%</text>"
+                   for v in (0, .25, .5, .75, 1))
+    diag = f"<line x1='{sx(0)}' y1='{sy(0)}' x2='{sx(1)}' y2='{sy(1)}' stroke='var(--text-secondary)' stroke-dasharray='4 4'/>"
+    pts = [(sx(c["predicted"]), sy(c["actual"]), c) for c in cal if c["n"] >= 20]
+    path = "M" + " L".join(f"{x:.1f},{y:.1f}" for x, y, _ in pts)
+    dots = "".join(f"<circle cx='{x:.1f}' cy='{y:.1f}' r='5' fill='var(--home)' stroke='var(--surface-1)' stroke-width='2' "
+                   f"data-tip='Said {pct(c['predicted'])} → happened {pct(c['actual'])} ({c['n']} forecasts)'/>"
+                   for x, y, c in pts)
+    return (f"<svg viewBox='0 0 {W} {H}' width='100%' style='max-width:440px;display:block' role='img' aria-label='Calibration: predicted vs actual frequency'>"
+            f"{grid}{diag}<path d='{path}' fill='none' stroke='var(--home)' stroke-width='2'/>{dots}"
+            f"<text x='{sx(.5)}' y='{H - 1}' font-size='10' text-anchor='middle' fill='var(--text-secondary)'>model said</text></svg>"
+            "<div class='sub'>Dots on the dashed line = honest probabilities. Hover a dot.</div>"
+            "<table style='width:100%;font-size:12px;margin-top:8px;font-variant-numeric:tabular-nums'>"
+            "<tr class='sub'><td>bucket</td><td>said</td><td>happened</td><td>n</td></tr>"
+            + "".join(f"<tr><td>{c['bucket']}</td><td>{pct(c['predicted'])}</td><td>{pct(c['actual'])}</td><td>{c['n']}</td></tr>"
+                      for c in cal) + "</table>")
+
+
+def _track(t):
+    bt = (t.get("backtest") or {}).get("blend") or {}
+    base = (t.get("backtest") or {}).get("base") or {}
+    live_acc = f"{pct(t['accuracy'], 1)}" if "accuracy" in t else "—"
+    kpis = (f"<div class='kpis'><div class='kpi'><small class='sub'>Graded live predictions</small><b>{t['graded']}</b>"
+            f"<span class='sub'>{t['pending']} waiting for results</span></div>"
+            f"<div class='kpi'><small class='sub'>Live accuracy (1X2)</small><b>{live_acc}</b>"
+            f"<span class='sub'>exact score {pct(t.get('exact', 0), 1) if 'exact' in t else '—'}</span></div>"
+            f"<div class='kpi'><small class='sub'>Backtest accuracy</small><b>{pct(bt.get('accuracy', 0), 1) if bt else '—'}</b>"
+            f"<span class='sub'>baseline {pct(base.get('accuracy', 0), 1) if base else '—'} · {bt.get('n', 0)} matches</span></div>"
+            f"<div class='kpi'><small class='sub'>Brain settings</small><b>{pct(t['weight_dc'])}</b>"
+            f"<span class='sub'>trust in Dixon-Coles · draw corr {t['rho_offset']:+.3f}</span></div></div>")
+    journal = "".join(f"<li>{E(j)}</li>" for j in t.get("journal", []))
+    return (kpis + "<div class='two'><div class='card'><div class='lg' style='margin-bottom:8px'>Is it honest? Calibration</div>"
+            + _calibration_svg(t.get("calibration")) + "</div><div class='card'><div class='lg' style='margin-bottom:8px'>"
+            "Why not 99.99%?</div><p class='sub' style='line-height:1.7;margin:0'>A football match is a low-scoring, high-luck game: "
+            "about 1 in 4 matches is decided by a single deflection, penalty or keeper error. The best models in the world "
+            "(and the betting markets) pick the right result about <b>50–55%</b> of the time and the exact score about "
+            "<b>12–15%</b>. Anyone claiming 99% is selling something. The real goal is <b>calibration</b>: when the brain says "
+            "70%, it should happen 7 times in 10. That's what the chart on the left checks.</p>"
+            f"<div class='lg' style='margin:14px 0 6px'>Learning journal</div><ul class='sub' style='margin:0;padding-left:18px'>{journal}</ul></div></div>")
+
+
+def render(board: dict, links: dict, refresh: int = 0, leagues=None) -> str:
+    leagues = leagues or sorted({m["league"] for k in ("live", "upcoming", "finished") for m in board[k]})
+    chips = "<button class='chip' data-lg='all'>All</button>" + "".join(
+        f"<button class='chip' data-lg='{lg}'>{E(LEAGUE_SHORT.get(lg, lg))}</button>" for lg in leagues)
+    live = board["live"]
+    live_html = ("<div class='livegrid'>" + "".join(_live_card(m, links[m["id"]]) for m in live) + "</div>") if live else \
+        "<div class='rows'><div class='empty'>No matches being played right now. Upcoming kick-offs are below.</div></div>"
+    gen = board["generated"]
+    refresh_txt = f" · refresh in <span id='count'>{refresh}s</span>" if refresh else ""
+    problems = ("<p class='note'>Skipped: " + E("; ".join(board["problems"][:5])) + "</p>") if board["problems"] else ""
+    return f"""<!DOCTYPE html><html lang="en" data-theme="dark"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>Match Brain · Live board</title>
+<style>{CSS}</style></head><body><div class="viz-root"><div class="wrap">
+<div class="top"><div><div class="brand">Match Brain <span>· live board</span></div>
+<div class="meta">Updated <span data-utc="{gen}">{gen[11:16]} UTC</span>{refresh_txt}</div></div>
+<div class="chips">{chips}<button class="chip" id="theme">Light / dark</button></div></div>
+<h2><span class="pulse"></span>Live now · {len(live)}</h2>{live_html}
+<h2>Coming up · {len(board['upcoming'])}</h2>{_upcoming(board['upcoming'], links)}
+<h2>Results · was the brain right?</h2>{_finished(board['finished'])}
+<h2>Track record</h2>{_track(board['track'])}
+{problems}
+<p class="note">Educational model: Dixon-Coles + Elo ensemble, in-play Markov chain, live data from ESPN's public scoreboard.
+Probabilities, not promises. Click any match for its full dashboard (exact-score grid, scorers, VAR, cards, corners, HT/FT, handicaps).</p>
+</div></div><div class="tip"></div><script>{JS.replace('__REFRESH__', str(int(refresh)))}</script></body></html>"""

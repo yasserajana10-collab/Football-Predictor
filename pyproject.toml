@@ -1,0 +1,16 @@
+[project]
+name = "football-ai"
+version = "0.1.0"
+description = "Learning football prediction agent: pre-match and live probabilities for every market (educational)"
+requires-python = ">=3.10"
+dependencies = ["numpy", "pandas", "scipy"]
+
+[project.scripts]
+football-ai = "football_ai.cli:main"
+
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools]
+packages = ["football_ai"]

@@ -1,0 +1,131 @@
+"""Turn goal expectations into a full set of market probabilities."""
+from __future__ import annotations
+
+import numpy as np
+from scipy.stats import poisson
+
+from .models import dc_tau
+
+MAX_GOALS = 10
+FIRST_HALF_SHARE = 0.445  # share of goals scored before half-time (top-5 league average)
+
+
+def score_matrix(lam: float, mu: float, rho: float = 0.0, max_goals: int = MAX_GOALS) -> np.ndarray:
+    """P(home = i, away = j) with the Dixon-Coles low-score correction."""
+    g = np.arange(max_goals + 1)
+    m = np.outer(poisson.pmf(g, lam), poisson.pmf(g, mu))
+    if rho:
+        x, y = np.meshgrid(g, g, indexing="ij")
+        m = m * dc_tau(x, y, lam, mu, rho)
+    return m / m.sum()
+
+
+def outcome_probs(m: np.ndarray) -> dict:
+    return {"home": float(np.tril(m, -1).sum()), "draw": float(np.trace(m)), "away": float(np.triu(m, 1).sum())}
+
+
+def _totals(m):
+    g = np.arange(m.shape[0])
+    tot = np.add.outer(g, g)
+    return {t: float(m[tot <= t].sum()) for t in range(0, 2 * m.shape[0] - 1)}
+
+
+def asian_handicap(m: np.ndarray, line: float) -> dict:
+    """Home win/push/lose probabilities for a home handicap `line` (e.g. -1.5, -1, -0.5, 0, +0.5)."""
+    g = np.arange(m.shape[0])
+    diff = np.subtract.outer(g, g) + line
+    return {"home": float(m[diff > 0].sum()), "push": float(m[diff == 0].sum()), "away": float(m[diff < 0].sum())}
+
+
+def top_scores(m: np.ndarray, n: int = 10) -> list[tuple[str, float]]:
+    flat = [(f"{i}-{j}", float(m[i, j])) for i in range(m.shape[0]) for j in range(m.shape[1])]
+    return sorted(flat, key=lambda kv: -kv[1])[:n]
+
+
+def first_goal(lam: float, mu: float, p_none: float | None = None) -> dict:
+    """Team to score first, from competing Poisson processes (same time profile for both).
+
+    p_none (P of 0-0) can be passed in from the corrected score matrix so markets stay consistent.
+    """
+    tot = lam + mu
+    p_none = float(np.exp(-tot)) if p_none is None else float(p_none)
+    return {"home": (1 - p_none) * lam / tot, "away": (1 - p_none) * mu / tot, "none": p_none}
+
+
+def matrix_markets(m: np.ndarray) -> dict:
+    """Every market that can be read straight off a final-score probability matrix."""
+    res = outcome_probs(m)
+    cum = _totals(m)
+    hs = m.sum(axis=1); as_ = m.sum(axis=0)
+    g = np.arange(m.shape[0])
+    p_btts = float(1 - hs[0] - as_[0] + m[0, 0])
+    diff = np.subtract.outer(g, g)
+    tot = np.add.outer(g, g)
+    return {
+        "result": res,
+        "double_chance": {"1X": res["home"] + res["draw"], "12": res["home"] + res["away"],
+                          "X2": res["draw"] + res["away"]},
+        "draw_no_bet": {"home": res["home"] / max(res["home"] + res["away"], 1e-12),
+                        "away": res["away"] / max(res["home"] + res["away"], 1e-12)},
+        "exact_scores": top_scores(m, 12),
+        "over_under": {f"{t + 0.5}": {"over": 1 - cum[t], "under": cum[t]} for t in range(0, 6)},
+        "btts": {"yes": p_btts, "no": 1 - p_btts},
+        "team_goals": {
+            "home": {f"over {t + 0.5}": float(hs[t + 1:].sum()) for t in range(0, 4)},
+            "away": {f"over {t + 0.5}": float(as_[t + 1:].sum()) for t in range(0, 4)},
+        },
+        "clean_sheet": {"home": float(as_[0]), "away": float(hs[0])},
+        "win_to_nil": {"home": float(m[1:, 0].sum()), "away": float(m[0, 1:].sum())},
+        "winning_margin": {d: float(m[diff == d].sum()) for d in range(-4, 5)},
+        "asian_handicap": {f"{l:+g}": asian_handicap(m, l) for l in (-2.5, -1.5, -1.0, -0.5, 0.0, 0.5, 1.5)},
+        "odd_even": {"odd": float(m[tot % 2 == 1].sum()), "even": float(m[tot % 2 == 0].sum())},
+    }
+
+
+def all_markets(lam: float, mu: float, rho: float = 0.0) -> dict:
+    m = score_matrix(lam, mu, rho)
+
+    ht = score_matrix(lam * FIRST_HALF_SHARE, mu * FIRST_HALF_SHARE, rho * 0.5)
+    sh = score_matrix(lam * (1 - FIRST_HALF_SHARE), mu * (1 - FIRST_HALF_SHARE))
+    ht_res = outcome_probs(ht)
+
+    # HT/FT: final result = HT goal difference + 2nd-half goal difference (halves independent).
+    n = sh.shape[0]
+    d2 = {}
+    for k in range(n):
+        for l in range(n):
+            d2[k - l] = d2.get(k - l, 0.0) + sh[k, l]
+    diffs = np.array(sorted(d2)); pd2 = np.array([d2[d] for d in diffs]); pd2 /= pd2.sum()
+    htft = {f"{a}/{b}": 0.0 for a in ("home", "draw", "away") for b in ("home", "draw", "away")}
+    for i in range(ht.shape[0]):
+        for j in range(ht.shape[1]):
+            a = "home" if i > j else "draw" if i == j else "away"
+            final = (i - j) + diffs
+            htft[f"{a}/home"] += ht[i, j] * float(pd2[final > 0].sum())
+            htft[f"{a}/draw"] += ht[i, j] * float(pd2[final == 0].sum())
+            htft[f"{a}/away"] += ht[i, j] * float(pd2[final < 0].sum())
+
+    out = matrix_markets(m)
+    out.update({
+        "expected_goals": {"home": lam, "away": mu, "total": lam + mu},
+        "first_goal": first_goal(lam, mu, m[0, 0]),
+        "half_time": ht_res,
+        "ht_ft": htft,
+        "highest_scoring_half": _highest_half(lam, mu),
+        "matrix": m,
+    })
+    return out
+
+
+def _highest_half(lam, mu):
+    t = lam + mu
+    g = np.arange(MAX_GOALS + 1)
+    p1 = poisson.pmf(g, t * FIRST_HALF_SHARE)
+    p2 = poisson.pmf(g, t * (1 - FIRST_HALF_SHARE))
+    joint = np.outer(p1, p2)
+    return {"first": float(np.tril(joint, -1).sum()), "second": float(np.triu(joint, 1).sum()),
+            "tie": float(np.trace(joint))}
+
+
+def fair_odds(p: float) -> float:
+    return float("inf") if p <= 0 else 1.0 / p
