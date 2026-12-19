@@ -68,3 +68,40 @@ def test_agent_data_from_a_board_entry():
                    "incidents": {"cards": {"red_any": 0.2}}}}
     d = agent_data(m)
     assert d["src"] == "eng.1" and d["pick"] == "home" and d["inc"]["red"] == 0.2 and "state" not in d
+
+
+PLAYERS = [
+    {"name": "Pedri", "side": "home", "pos": "AM", "on": True, "subIn": True, "subOut": False, "subAt": "72'",
+     "goals": 0, "assists": 0, "shots": 0, "sot": 0, "fouls": 0, "yellow": 0, "red": 0},
+    {"name": "Christian Pulisic", "side": "home", "pos": "F", "on": True, "subIn": False, "subOut": False, "subAt": "",
+     "goals": 1, "assists": 0, "shots": 4, "sot": 2, "fouls": 1, "yellow": 0, "red": 0},
+    {"name": "Nico Paz", "side": "away", "pos": "AM", "on": False, "subIn": False, "subOut": True, "subAt": "80'",
+     "goals": 1, "assists": 0, "shots": 2, "sot": 1, "fouls": 0, "yellow": 0, "red": 0},
+]
+
+
+@node
+def test_agent_answers_player_questions():
+    st = dict(S, players=PLAYERS)
+    pedri, pulisic, paz, ghost = ask(["do you reckon pedri to assist in the final 10mn", "will pulisic score again?",
+                                      "will Nico Paz score", "will yamal score?"], st)
+    assert "Pedri" in pedri and "assists a goal in the last 10 minutes" in pedri and "on since 72" in pedri
+    assert "Christian Pulisic" in pulisic and "scores" in pulisic and pcts(pulisic)[0] > pcts(pedri)[0]
+    assert "substituted off" in paz
+    assert "yamal" in ghost and "lineups" in ghost
+
+
+def test_sub_takes_the_position_of_the_player_he_replaced():
+    summary = {"rosters": [{"homeAway": "home", "roster": [
+        {"athlete": {"displayName": "Dani Olmo"}, "starter": True, "subbedOut": True, "position": {"abbreviation": "AM"}, "stats": []},
+        {"athlete": {"displayName": "Pedri"}, "starter": False, "subbedIn": True, "position": {"abbreviation": "SUB"},
+         "subbedInFor": {"athlete": {"displayName": "Dani Olmo"}}, "plays": [{"substitution": True, "clock": {"displayValue": "72'"}}],
+         "stats": []},
+        {"athlete": {"displayName": "Gerard Martín"}, "starter": True, "position": {"abbreviation": "LB"},
+         "stats": [{"name": "redCards", "value": 1}]}]}]}
+    if shutil.which("node") is None:
+        pytest.skip("node not installed")
+    js = FEED_JS + f"\nconsole.log(JSON.stringify(parseSummary({json.dumps(summary)})));"
+    out = {p["name"]: p for p in json.loads(subprocess.run(["node", "-e", js], capture_output=True, text=True, check=True).stdout)}
+    assert out["Pedri"]["pos"] == "AM" and out["Pedri"]["on"] and out["Pedri"]["subAt"] == "72'"
+    assert not out["Dani Olmo"]["on"] and not out["Gerard Martín"]["on"]

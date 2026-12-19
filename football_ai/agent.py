@@ -15,7 +15,7 @@ from .live_js import FEED_JS, LIVE_ENGINE
 # Pure logic: MBA.answer(question, state, data) -> {text, chips}. No DOM, so node can test it.
 AGENT_LOGIC = r"""
 const MBA={};
-MBA.pc=(p)=>{const v=100*p;return (v>0&&v<0.5?'<1':v>99.5&&v<100?'>99':v.toFixed(0))+'%';};
+MBA.pc=(p)=>{const v=100*p;return (v>0&&v<0.5?'&lt;1':v>99.5&&v<100?'&gt;99':v.toFixed(0))+'%';};
 MBA.esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 MBA.fold=s=>String(s).toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g,'').replace(/[’']/g,"'");
 MBA.STOP=new Set(['fc','cf','afc','sc','ac','as','club','de','del','la','le','the','and','calcio','fk','sk','cd','ud','rc',
@@ -58,6 +58,68 @@ MBA.help=(D)=>`Ask me anything about <b>${MBA.esc(D.home)} v ${MBA.esc(D.away)}<
  `can ${MBA.esc(D.away)} come back, will ${MBA.esc(D.home)} keep a clean sheet, how many goals, red card / penalty / corners, `+
  `"what if ${MBA.esc(D.home)} score now?" or "what if ${MBA.esc(D.away)} get a red card?". I re-run the brain on the live state for every answer.`;
 
+// Time window named in a question, or null: "next 15 min", "final 10mn", "last ten", "before half-time", "late".
+MBA.window=(f,S,R)=>{const W='(?:\'|m\\b|mn|mns|min|mins|minute|minutes)';
+ let m=f.match(new RegExp('(?:final|last|closing)\\s*(\\d+)\\s*'+W+'?'));
+ if(m)return [Math.max(S.minute,R.end-+m[1]),R.end,`in the last ${m[1]} minutes`];
+ m=f.match(new RegExp('(?:next|within|in the next|in)\\s*(\\d+)\\s*'+W))||f.match(new RegExp('\\b(\\d+)\\s*'+W));
+ if(m)return [S.minute,S.minute+ +m[1],`in the next ${m[1]} minutes`];
+ if(/last (ten|five) min/.test(f)){const n=/ten/.test(f)?10:5;return [Math.max(S.minute,R.end-n),R.end,`in the last ${n} minutes`];}
+ if(/before (half|ht|the break|halftime|the half)|first half/.test(f))return [S.minute,Math.min(47,R.end),'before half-time'];
+ if(/late goal|after (the )?80|stoppage|injury time|added time/.test(f))return [Math.max(S.minute,80),R.end,'from the 80th minute on'];
+ if(/second half/.test(f))return [Math.max(S.minute,45),R.end,'in the second half'];
+ return null;};
+// Players: find one named in the question (full name, surname or one-word name like "Pedri").
+MBA.player=(f,S)=>{const ps=S.players||[];let best=null,score=0,tie=false;
+ for(const p of ps){const toks=MBA.fold(p.name).split(/[^a-z]+/).filter(w=>w.length>=3);
+  let sc=f.includes(MBA.fold(p.name))?10:0;for(const w of toks)if(new RegExp('\\b'+w+'\\b').test(f))sc+=w===toks[toks.length-1]?3:2;
+  if(sc&&p.on)sc+=0.5;                       // same name twice: the one on the pitch
+  if(sc>score){score=sc;best=p;tie=false;}else if(sc&&sc===score)tie=true;}
+ return score>=3||(score>=2&&!tie)?best:null;};  // surname, or a first name only one player has
+// Share of a team's goals / assists a player accounts for: position prior, lifted by how involved he is today.
+MBA.POS_GOAL={F:0.28,AM:0.16,M:0.09,D:0.05,G:0};MBA.POS_AST={F:0.15,AM:0.20,M:0.14,D:0.08,G:0.01};
+MBA.shares=(S,side,kind)=>{const ps=(S.players||[]).filter(p=>p.side===side&&p.on);
+ const team=ps.reduce((s,p)=>s+p.shots,0);const P=kind==='goal'?MBA.POS_GOAL:MBA.POS_AST;
+ const w=new Map(ps.map(p=>[p,P[p.pos]*(1+(kind==='goal'?1.5*p.shots/(team+4):0.8*p.shots/(team+4)))]));
+ const tot=[...w.values()].reduce((a,b)=>a+b,0)||1,keep=kind==='goal'?0.95:0.75; // ~5% own goals; ~75% of goals have an assist
+ return new Map([...w].map(([p,v])=>[p,keep*v/tot]));};
+MBA.sideXg=(R,S,side,a,b)=>{if(b<=a)return 0;return (side==='home'?R.rate.h:R.rate.a)*MB.Z*MB.expo(a,b);};
+MBA.playerAnswer=(f,S,D,R,p)=>{const E=MBA.esc,pc=MBA.pc,team=D[p.side],nm=E(p.name);
+ const today=[p.goals?`${p.goals} goal${p.goals>1?'s':''}`:'',p.assists?`${p.assists} assist${p.assists>1?'s':''}`:'',
+  `${p.shots} shot${p.shots===1?'':'s'} (${p.sot} on target)`,p.yellow?'booked':'',p.red?'sent off':''].filter(Boolean).join(', ');
+ const role={F:'forward',AM:'attacking midfielder',M:'midfielder',D:'defender',G:'goalkeeper'}[p.pos];
+ if(!p.on){const why=p.red?'was sent off':p.subOut?'has been substituted off':'is on the bench';
+  return `${nm} (${E(team)}) ${why}${p.subOut&&p.subAt?' ('+E(p.subAt)+')':''}, so nothing more from him today${p.subOut||p.red?'. Today: '+today:''}.`;}
+ const win=MBA.window(f,S,R)||[S.minute,R.end,'before the final whistle'];
+ if(win[1]<=win[0])return `That window has passed (${MBA.clock(S)}).`;
+ const xg=MBA.sideXg(R,S,p.side,win[0],win[1]);
+ const head=`${nm}, ${E(team)} ${role}${p.subIn?` (on${p.subAt?' since '+E(p.subAt):' from the bench'})`:''}. Today: ${today}.`;
+ if(/booked|yellow|card|sent off|red/.test(f)){
+  const r=MBA.remShare(S,R)*(win[1]-win[0])/Math.max(1,R.end-S.minute),y=(D.inc&&D.inc.yellows||4.5)/22*(1+0.35*p.fouls)*r;
+  return `${head}<br>Chance he's booked ${win[2]}: <b>${pc(p.yellow?0:1-Math.exp(-y))}</b>`+(p.yellow?' (already on a yellow: a second would be a red, about '+pc(1-Math.exp(-y*0.8))+')':'')+
+   `. Based on his ${p.fouls} foul${p.fouls===1?'':'s'} so far and the league card rate, so it's rough.`;}
+ const g=MBA.shares(S,p.side,'goal').get(p)||0,a=MBA.shares(S,p.side,'assist').get(p)||0;
+ const pg=1-Math.exp(-xg*g),pa=1-Math.exp(-xg*a),pany=1-Math.exp(-xg*(g+a));
+ const ask=/assist|set up|create|provide/.test(f)?'assist':/score|goal|net|brace|hat|bag/.test(f)?'goal':'any';
+ const main=ask==='assist'?`Chance ${nm} assists a goal ${win[2]}: <b>${pc(pa)}</b>`:
+  ask==='goal'?`Chance ${nm} scores ${win[2]}: <b>${pc(pg)}</b>`:`Chance ${nm} scores or assists ${win[2]}: <b>${pc(pany)}</b>`;
+ return `${head}<br>${main}. (Scores: ${pc(pg)} · assists: ${pc(pa)} · either: ${pc(pany)}.)<br>`+
+  `How: ${E(team)} are expected to score <b>${xg.toFixed(2)}</b> goals in that window (live model, ${S.hg}–${S.ag}${S.hr||S.ar?', red cards included':''}); `+
+  `${/^[aeiou]/.test(role)?'an':'a'} ${role} on the pitch is involved in about ${pc(ask==='assist'?a:g)} of his team's goals, adjusted for his shots today.`;};
+// A name in the question that is neither a team nor a player in today's lineups ("will yamal score?").
+MBA.COMMON=new Set('a an the to in on of for and or but if is are be will would can could should do does did you your me my we he him his they them it its this that what which who whose when where why how there their one two three goal goals score scores scored scoring assist assists assisted booked yellow red card cards sub subbed win wins draw lose next first last final late early half time minute minutes min mins mn more less over under both team teams game match chance chances odds bet now still again any get gets got make makes reckon think think? say tell give show predict prediction probability likely real fc cf club come back comeback clean sheet nil penalty pen var corner corners shot shots shoot net brace hat trick header free kick from here end whistle before after during around about with without against vs v so just also only very really much many some no yes ok okay lol bro mate'.split(' '));
+MBA.unknownName=(q,f,S,D)=>{if(!(S.players||[]).length)return null;
+ const team=new Set([...MBA.tokens(D.home),...MBA.tokens(D.away),...MBA.fold(D.home+' '+D.away).split(/[^a-z]+/)]);
+ const known=new Set((S.players||[]).flatMap(p=>MBA.fold(p.name).split(/[^a-z]+/)));
+ const cand=[];
+ for(const m of q.matchAll(/(?:^|\s)([A-ZÀ-Ý][a-zà-ÿ'’-]{2,})/g))cand.push(m[1]);           // Capitalised words
+ const m2=f.match(/\b(?:will|can|does|reckon|think)\s+([a-z'’-]{3,})\s+(?:to\s+)?(?:score|assist|get|bag|net|find)/)
+  ||f.match(/\b([a-z'’-]{3,})\s+(?:to\s+)?(?:score|scores|assist|assists|goal)\b/);
+ if(m2)cand.push(m2[1]);
+ for(const c of cand){const w=MBA.fold(c).replace(/[^a-z]/g,'');
+  if(w.length>=3&&!MBA.COMMON.has(w)&&!team.has(w)&&!known.has(w))return c;}
+ return null;};
+MBA.namedSomeone=(f,S)=>/\b(assist|booked|yellow|sub|subbed|header|brace|hat.?trick)\b/.test(f)||/\bwill [a-z]+ (score|assist)\b/.test(f);
 MBA.answer=(q,S,D)=>{
  const f=MBA.fold(q).trim(),E=MBA.esc,pc=MBA.pc,N={home:E(D.home),away:E(D.away)};
  const out=t=>({text:t,chips:MBA.chips(D,S)});
@@ -75,6 +137,11 @@ MBA.answer=(q,S,D)=>{
    `win / draw / win goes from <b>${r(A)}</b> to <b>${r(B)}</b>.<br>Most likely final then: <b>${B.pick[0]}</b> (${pc(B.pick[1])}).`);}
  if(S.state==='off')return out(`This match isn't being played right now (${E(S.status||'postponed')}). The pre-match view was ${pc(D.pre.home)} / ${pc(D.pre.draw)} / ${pc(D.pre.away)}.`);
  const R=MBA.run(D,S),res=R.result,fin=S.state==='post';
+ const who=MBA.player(f,S),ghost=who?null:MBA.unknownName(q,f,S,D);
+ if(ghost)return out(`I can't find <b>${E(ghost)}</b> in today's lineups for ${N.home} v ${N.away}: not in the squad, or spelled differently by ESPN. `+
+  `Ask about someone on the pitch, or the <a href="${E(D.analyst||'#')}" target="_blank" rel="noopener">🧠 Claude analyst ↗</a> for a researched take.`);
+ if(who&&!fin&&S.state==='in')return out(MBA.playerAnswer(f,S,D,R,who));
+ if(who&&fin)return out(`It's over. ${E(who.name)} finished with ${who.goals} goal(s) and ${who.assists} assist(s), ${who.shots} shot(s).`);
  // ---- what's going on / timeline
  if(/(what.?s (happening|going on)|what happened|summary|status|update|stats|how.?s the game|how is the game|current score|what.?s the score|what is the score|timeline|who scored|scorers so far|cards so far|so far)/.test(f)){
   const tl=(S.tl||[]).filter(e=>e.goal||e.red).map(e=>`${e.goal?'⚽':'🟥'} ${E(e.min)} ${E(e.who||D[e.side])}${e.pen?' (pen)':''}${e.og?' (og)':''}`).join(' · ');
@@ -110,12 +177,8 @@ MBA.answer=(q,S,D)=>{
   const fav=R.next.home>=R.next.away?'home':'away';
   return out(`Next goal: ${N.home} <b>${pc(R.next.home)}</b> · ${N.away} <b>${pc(R.next.away)}</b> · no more goals <b>${pc(R.next.none)}</b>. Edge: ${N[fav]}.<br>${MBA.why(D,S)}`);}
  // ---- goal in a time window
- let win=null;const mm=f.match(/(?:next|within|in the next|in)\s*(\d+)\s*(?:'|m\b|min|mins|minutes)/);
- if(mm)win=[S.minute,S.minute+ +mm[1],`in the next ${mm[1]} minutes`];
- else if(/before (half|ht|the break|halftime|the half)|first half/.test(f))win=[S.minute,Math.min(45+2,R.end),'before half-time'];
- else if(/late goal|last (10|ten) min|after (the )?80|stoppage|injury time|added time/.test(f))win=[Math.max(S.minute,80),R.end,'from the 80th minute on'];
- else if(/second half/.test(f))win=[Math.max(S.minute,45),R.end,'in the second half'];
- if(win||(!/how many|total/.test(f)&&/another goal|more goals|\bany (more )?goals?|goal (soon|coming)|will there be (a |any )?goals?|another one|\ba goal\b|before (full.?time|the end|\bft\b|the final whistle)/.test(f))){
+ let win=MBA.window(f,S,R);
+  if(win||(!/how many|total/.test(f)&&/another goal|more goals|\bany (more )?goals?|goal (soon|coming)|will there be (a |any )?goals?|another one|\ba goal\b|before (full.?time|the end|\bft\b|the final whistle)/.test(f))){
   if(!win)win=[S.minute,R.end,'before the final whistle'];
   if(win[1]<=win[0]||(win[2]==='before half-time'&&S.minute>=45))return out(`That window has passed (${MBA.clock(S)}).`);
   const p=MBA.goalWithin(R,S,win[0],win[1]);
@@ -164,7 +227,10 @@ MBA.answer=(q,S,D)=>{
   const head=s?`${N[s]} ${/lose|losing/.test(f)?'lose':'win'}: <b>${pc(/lose|losing/.test(f)?res[MBA.other(s)]:res[s])}</b>. `:'';
   return out(`${head}Right now: ${N.home} <b>${pc(res.home)}</b> · draw <b>${pc(res.draw)}</b> · ${N.away} <b>${pc(res.away)}</b>. `+
    `Brain's call: <b>${best==='draw'?'draw':N[best]+' win'}</b>.<br>${MBA.why(D,S)}${bet}`);}
- return out(`Not sure what you mean, but here's the live picture: ${N.home} <b>${pc(res.home)}</b> · draw <b>${pc(res.draw)}</b> · ${N.away} <b>${pc(res.away)}</b>, `+
+ if(MBA.namedSomeone(f,S))return out(`I can't find that player in today's lineups${(S.players||[]).length?'':' (lineups not loaded for this match)'}. `+
+  `Try the surname as ESPN spells it, or ask the <a href="${E(D.analyst||'#')}" target="_blank" rel="noopener">🧠 Claude analyst ↗</a> for a researched answer.`);
+ return out(`That one needs real reasoning, which I don't do: I'm the instant maths agent. Ask the `+
+  `<a href="${E(D.analyst||'#')}" target="_blank" rel="noopener">🧠 Claude analyst ↗</a> for a thought-through answer. Meanwhile, the live picture: ${N.home} <b>${pc(res.home)}</b> · draw <b>${pc(res.draw)}</b> · ${N.away} <b>${pc(res.away)}</b>, `+
   `predicted final <b>${R.pick[0]}</b>. Try one of the buttons below, or type "help".`);
 };
 """
@@ -179,7 +245,9 @@ async function agentPoll(){try{let f=null;
   const j=await r.json();const e=(j.events||[])[0];if(e)f=parseTsdb(e);}
  else{const days=[...new Set([AD.kickoff.slice(0,10),new Date().toISOString().slice(0,10)])];
   for(const d of days){const r=await fetch(`https://site.api.espn.com/apis/site/v2/sports/soccer/${AD.src}/scoreboard?dates=${d.replace(/-/g,'')}`);
-   const j=await r.json();const ev=(j.events||[]).find(e=>String(e.id)===AD.id);if(ev){f=parseEspn(ev);break;}}}
+   const j=await r.json();const ev=(j.events||[]).find(e=>String(e.id)===AD.id);if(ev){f=parseEspn(ev);break;}}
+  try{const r=await fetch(`https://site.api.espn.com/apis/site/v2/sports/soccer/${AD.src}/summary?event=${AD.id}`);
+   const pl=parseSummary(await r.json());if(pl.length)AS.players=pl;}catch(e){}}
  if(f){for(const k of Object.keys(f))if(f[k]!==undefined&&f[k]!==null&&!(Array.isArray(f[k])&&!f[k].length&&AS[k]&&AS[k].length))AS[k]=f[k];}
 }catch(e){} agentStatus();}
 function agentStatus(){const el=$('#mba-live');if(!el)return;

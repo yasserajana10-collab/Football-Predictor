@@ -73,6 +73,23 @@ function parseEspn(ev){const c=ev.competitions[0],st=c.status||ev.status||{},ty=
  return {id:String(ev.id),state:off?'off':ty.state,status:ty.shortDetail||ty.description||'',minute:espnMinute(st),
   hg:side.home.goals,ag:side.away.goals,hs:side.home.shots,as:side.away.shots,hsot:side.home.sot,asot:side.away.sot,
   hr:side.home.reds,ar:side.away.reds,hc:side.home.corners,ac:side.away.corners,hp:side.home.poss,ap:side.away.poss,tl};}
+// ESPN match summary: lineups with in-game player stats (goals, assists, shots, cards) and who is on the pitch.
+function posOf(ab){ab=(ab||'').toUpperCase();if(ab==='G'||ab==='GK')return 'G';if(ab==='DM')return 'M';
+ if(/^(CD|CB|LB|RB|LWB|RWB|D)/.test(ab))return 'D';if(/^(AM|LM|RM)/.test(ab))return 'AM';
+ if(/^(F|CF|ST|LW|RW|LF|RF|S)/.test(ab))return 'F';return 'M';}
+function parseSummary(j){const out=[];
+ for(const t of j.rosters||[]){const side=t.homeAway;if(side!=='home'&&side!=='away')continue;
+  const ab={},nm=p=>(p.athlete||{}).displayName||'';
+  for(const p of t.roster||[])ab[nm(p)]=p;
+  const role=(p,d=0)=>{const a=(p.position||{}).abbreviation;  // a substitute plays the role of the man he replaced
+   if(a&&a!=='SUB')return a;const f=p.subbedInFor&&ab[((p.subbedInFor||{}).athlete||{}).displayName];return f&&d<5?role(f,d+1):'M';};
+  for(const p of t.roster||[]){const s={};for(const x of p.stats||[])s[x.name]=+x.value||0;
+   const on=!!(((p.starter&&!p.subbedOut)||(p.subbedIn&&!p.subbedOut))&&!s.redCards);
+   const subAt=((p.plays||[]).find(x=>x.substitution)||{clock:{}}).clock.displayValue||'';
+   out.push({name:nm(p),short:(p.athlete||{}).shortName||'',side,pos:posOf(role(p)),subAt,
+    on,starter:!!p.starter,subIn:!!p.subbedIn,subOut:!!p.subbedOut,goals:s.totalGoals||0,assists:s.goalAssists||0,
+    shots:s.totalShots||0,sot:s.shotsOnTarget||0,fouls:s.foulsCommitted||0,yellow:s.yellowCards||0,red:s.redCards||0});}}
+ return out;}
 function parseTsdb(e){const s=e.strStatus||'NS',live={'1H':1,'HT':1,'2H':1,'ET':1,'LIVE':1}[s];
  const ko=new Date((e.strTimestamp||(e.dateEvent+'T'+(e.strTime||'00:00:00')))+(/Z|\\+/.test(e.strTimestamp||'')?'':'Z'));
  const el=(Date.now()-ko)/60000;const minute=s==='HT'?45:s==='1H'?Math.min(45,el):Math.min(90,Math.max(46,el-15));

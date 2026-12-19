@@ -41,6 +41,10 @@ exact score more often than always showing the single most likely cell (13.0% vs
 game's live feed every 30 s (score, minute, shots, cards, scorers) and answers questions by re-running the in-play
 engine: *who wins? next goal? goal in the next 15 min? over 2.5? both teams to score? will it end 2-1? can Como come
 back? Milan clean sheet? red card / penalty chance?* and *what if Milan score now? what if Como get a red card?*
+It also reads the live **lineups** (ESPN match summary): who's on the pitch, who came off the bench, in-game shots,
+goals, assists and cards, so it answers player questions: *will Pedri assist in the last 10 minutes? will Fermín score?
+will Jon Martín get a second yellow?* (team goal rate in that window × the player's usual share of his team's goals,
+by role, lifted by his shots today). Questions it can't handle point to the Claude analyst.
 It runs in the browser: no server, no API key.
 
 **🧠 Claude analyst** (`analyst/`). The board's agent answers instantly from the maths. For real reasoning there's a
