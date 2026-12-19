@@ -131,7 +131,7 @@ def ingest(brain, matches, existing: pd.DataFrame | None = None) -> dict:
         new = pd.concat([existing, new], ignore_index=True)
     if rows:
         new["feed_id"] = new.feed_id.astype(str)      # ids read back from CSV as numbers must still match
-        new = new.drop_duplicates("feed_id", keep="last").sort_values("date")
+        new = new.drop_duplicates("feed_id", keep="last").sort_values(["date", "feed_id"], kind="stable")
         new.to_csv(WORLD_RESULTS, index=False)
     brain.state.save(brain.state_path)
     return {"results": len(rows), "stored": len(new), "learned": learned}
@@ -177,7 +177,7 @@ def build_stats(brain, log=print) -> pd.DataFrame:
     df = pd.concat([load_stats(), pd.DataFrame(rows)], ignore_index=True)   # keep history the cache no longer has
     if not df.empty:
         df["feed_id"] = df.feed_id.astype(str)
-        df = df.drop_duplicates("feed_id", keep="last").sort_values("date")
+        df = df.drop_duplicates("feed_id", keep="last").sort_values(["date", "feed_id"], kind="stable")
         df.to_csv(MATCH_STATS, index=False)
     log(f"📊 match stats: {len(df)} matches with shots data")
     return df
