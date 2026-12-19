@@ -164,7 +164,7 @@ h2{font-size:12px;letter-spacing:.14em;text-transform:uppercase;color:var(--text
 @media (prefers-reduced-motion:reduce){.pulse{animation:none}}
 .livegrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(380px,1fr));gap:14px}
 .card{background:var(--surface-1);border:1px solid var(--line);border-radius:16px;padding:16px 18px;display:block}
-.card.done{opacity:.85}.bold{color:#e8590c}.card.done .js-min{color:var(--text-secondary)}
+.ask{margin-top:12px;color:#1f6feb;font-weight:600;font-size:14px}.card.done{opacity:.85}.bold{color:#e8590c}.card.done .js-min{color:var(--text-secondary)}
 .card:hover{border-color:var(--text-secondary)}
 .lg{font-size:11px;letter-spacing:.1em;text-transform:uppercase;color:var(--text-secondary)}
 .minute{color:var(--live);font-weight:700;font-variant-numeric:tabular-nums}
@@ -283,7 +283,7 @@ def _live_card(m, link):
              + _stat("Possession", st["home"].get("possession"), st["away"].get("possession"), "{:.0f}%"))
     nxt_over = next((k for k, v in m["over"].items() if float(k) > sum(m["score"])), None)
     over_txt = f"<div><small>Over {nxt_over}</small><b>{pct(m['over'][nxt_over])}</b></div>" if nxt_over else ""
-    return f"""<a class="card" href="{link}" data-league="{m['league']}" data-id="{E(m['id'])}">
+    return f"""<a class="card" href="{link}#ask" data-league="{m['league']}" data-id="{E(m['id'])}">
 <div style="display:flex;justify-content:space-between"><span class="lg">{E(m['league_name'])}</span>
 <span class="minute js-min">● {E(m['status'] or str(int(m['minute'])) + "'")}</span></div>
 <div class="sb"><div class="t">{E(m['home'])}</div><div class="s js-score">{m['score'][0]}–{m['score'][1]}</div><div class="t a">{E(m['away'])}</div></div>
@@ -291,7 +291,7 @@ def _live_card(m, link):
 <div class="kv"><div><small>Next goal home · away</small><b class="js-ng"><span style="color:var(--home)">●</span> {pct(ng['home'])} · <span style="color:var(--away)">●</span> {pct(ng['away'])}</b></div>
 <div><small>Goal next 10'</small><b class="js-g10">{pct(m['goal_next_10'])}</b></div><div class="js-over">{over_txt.replace("<div>", "").replace("</div>", "")}</div></div>
 <div class="sub js-pred" style="margin-top:10px">Predicted final: {scores}</div>
-{stats}{_timeline(m['incidents'], m['home'], m['away'])}</a>"""
+{stats}{_timeline(m['incidents'], m['home'], m['away'])}<div class="ask">💬 Ask the brain about this game ›</div></a>"""
 
 
 def _upcoming(rows, links):
@@ -474,7 +474,7 @@ def live_data(board: dict) -> str:
 
 
 def render(board: dict, links: dict, refresh: int = 0, leagues=None) -> str:
-    from .live_js import BOARD_LIVE, LIVE_ENGINE
+    from .live_js import BOARD_LIVE, FEED_JS, LIVE_ENGINE
     leagues = leagues or sorted({m["league"] for k in ("live", "upcoming", "finished") for m in board[k]})
     chips = "<button class='chip' data-lg='all'>All</button>" + "".join(
         f"<button class='chip' data-lg='{lg}'>{E(LEAGUE_SHORT.get(lg, lg))}</button>" for lg in leagues)
@@ -501,4 +501,4 @@ def render(board: dict, links: dict, refresh: int = 0, leagues=None) -> str:
 weighted by how well each has predicted lately; in-play Markov chain; live data from ESPN's public scoreboard.
 Probabilities, not promises. Click any match for its full dashboard (exact-score grid, scorers, VAR, cards, corners, HT/FT, handicaps).</p>
 </div></div><div class="tip"></div><script id="live-data" type="application/json">{live_data(board)}</script>
-<script>{JS.replace('__REFRESH__', str(int(refresh)))}</script><script>{LIVE_ENGINE}{BOARD_LIVE}</script></body></html>"""
+<script>{JS.replace('__REFRESH__', str(int(refresh)))}</script><script>{LIVE_ENGINE}{FEED_JS}{BOARD_LIVE}</script></body></html>"""

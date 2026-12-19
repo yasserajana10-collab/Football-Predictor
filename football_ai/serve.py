@@ -10,7 +10,7 @@ import traceback
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from . import board as bd
+from . import agent, board as bd
 from . import feeds
 from . import report
 from . import teamstats
@@ -94,9 +94,7 @@ def make_handler(engine: Engine):
                 page = report.render(m["_pred"], live=m["_live"])
                 back = "<a href='/' style='position:fixed;left:16px;bottom:16px;z-index:9;background:#efefef;color:#191919;" \
                        "padding:8px 12px;border-radius:99px;font:13px system-ui;text-decoration:none'>← Live board</a>"
-                if m["_live"]:
-                    back += f"<script>setTimeout(()=>location.reload(),{engine.poll * 1000})</script>"
-                return self._send(page.replace("</body>", back + "</body>"))
+                return self._send(page.replace("</body>", back + agent.agent_html(m) + "</body>"))
             self._send("Not found", code=404)
     return H
 
@@ -122,7 +120,8 @@ def snapshot(brain, leagues, out_dir: Path, days_back: int = 2, days_ahead: int 
             links[m["id"]] = name
             page = report.render(m["_pred"], live=m["_live"]).replace(
                 "</body>", "<a href='index.html' style='position:fixed;left:16px;bottom:16px;background:#efefef;"
-                "color:#191919;padding:8px 12px;border-radius:99px;font:13px system-ui;text-decoration:none'>← Live board</a></body>")
+                "color:#191919;padding:8px 12px;border-radius:99px;font:13px system-ui;text-decoration:none'>← Live board</a>"
+                + agent.agent_html(m) + "</body>")
             (out_dir / name).write_text(page)
     (out_dir / "index.html").write_text(bd.render(engine.board, links, refresh=refresh))
     (out_dir / "teams.html").write_text(teamstats.render(brain, TEAM_LEAGUES))

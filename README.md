@@ -37,6 +37,12 @@ probability into one cell; wins spread over 1-0, 2-0, 2-1...). So the board show
 favourite's most likely score, or a draw only when the game is close to a coin-flip. Backtested, this hits the
 exact score more often than always showing the single most likely cell (13.0% vs 12.5% in league games).
 
+**💬 Match agent.** Every match page has an "Ask the brain" chat (live cards open it directly). It follows that
+game's live feed every 30 s (score, minute, shots, cards, scorers) and answers questions by re-running the in-play
+engine: *who wins? next goal? goal in the next 15 min? over 2.5? both teams to score? will it end 2-1? can Como come
+back? Milan clean sheet? red card / penalty chance?* and *what if Milan score now? what if Como get a red card?*
+It runs in the browser: no server, no API key.
+
 **Team stats** (`teams.html`): every league's table plus how teams are really playing: form, trend,
 the brain's power rating, goals and shot-based xG for/against, shots on target, a "luck" index (goals
 vs chances at both ends, which tends to even out), home/away points, clean sheets, BTTS, over 2.5.

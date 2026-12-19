@@ -50,8 +50,34 @@ MB.run=(lam,mu,s)=>{{
  const flat=[];for(let i=0;i<n;i++)for(let j=0;j<n;j++)flat.push([i+'-'+j,p[i][j]]);flat.sort((a,b)=>b[1]-a[1]);
  const over={{}};for(const L of [0.5,1.5,2.5,3.5,4.5]){{let s2=0;for(let i=0;i<n;i++)for(let j=0;j<n;j++)if(i+j>L)s2+=p[i][j];over[L.toFixed(1)]=s2;}}
  const g10=1-Math.exp(-(bh+ba)*MB.Z*MB.expo(s.minute,Math.min(s.minute+10,end)));
- return {{result:res,pick:best,top:flat.slice(0,4),next:{{home:nh,away:na,none}},g10,over}};
+ return {{result:res,pick:best,top:flat.slice(0,4),next:{{home:nh,away:na,none}},g10,over,p,rate:{{h:bh,a:ba}},end}};
 }};
+"""
+
+# Score-feed parsers shared by the board and the match agent (ESPN public scoreboard, TheSportsDB).
+FEED_JS = """
+function espnMinute(st){const ty=st.type||{};if(ty.state==='pre')return 0;if((ty.name||'').includes('HALFTIME'))return 45;
+ if(ty.state==='post')return 95;const n=(st.displayClock||'').match(/\\d+/g);if(n)return n.slice(0,2).reduce((a,b)=>a+ +b,0);
+ return st.clock?st.clock/60:0;}
+function parseEspn(ev){const c=ev.competitions[0],st=c.status||ev.status||{},ty=st.type||{};
+ const side={};for(const t of c.competitors){const s={};for(const x of t.statistics||[])s[x.name]=parseFloat(x.displayValue);
+  side[t.homeAway]={id:t.team&&t.team.id,goals:parseInt(t.score||0),shots:s.totalShots,sot:s.shotsOnTarget,
+   corners:s.wonCorners,poss:s.possessionPct,reds:0};}
+ const tl=[];
+ for(const d of c.details||[]){const k=['home','away'].find(k=>side[k].id===(d.team||{}).id);if(!k)continue;
+  if(d.redCard)side[k].reds++;
+  const who=((d.athletesInvolved||[])[0]||{}).displayName||'';
+  tl.push({min:(d.clock||{}).displayValue||'',side:k,who,goal:!!d.scoringPlay,red:!!d.redCard,yellow:!!d.yellowCard,
+   pen:!!d.penaltyKick,og:!!d.ownGoal});}
+ const off=/POSTPONED|CANCEL|ABANDON|SUSPEND/.test(ty.name||'');
+ return {id:String(ev.id),state:off?'off':ty.state,status:ty.shortDetail||ty.description||'',minute:espnMinute(st),
+  hg:side.home.goals,ag:side.away.goals,hs:side.home.shots,as:side.away.shots,hsot:side.home.sot,asot:side.away.sot,
+  hr:side.home.reds,ar:side.away.reds,hc:side.home.corners,ac:side.away.corners,hp:side.home.poss,ap:side.away.poss,tl};}
+function parseTsdb(e){const s=e.strStatus||'NS',live={'1H':1,'HT':1,'2H':1,'ET':1,'LIVE':1}[s];
+ const ko=new Date((e.strTimestamp||(e.dateEvent+'T'+(e.strTime||'00:00:00')))+(/Z|\\+/.test(e.strTimestamp||'')?'':'Z'));
+ const el=(Date.now()-ko)/60000;const minute=s==='HT'?45:s==='1H'?Math.min(45,el):Math.min(90,Math.max(46,el-15));
+ return {id:'tsdb:'+e.idEvent,state:live?'in':(['FT','AET','PEN'].includes(s)?'post':'pre'),status:live?(s==='HT'?'HT':Math.round(minute)+"'"):s,
+  minute:live?minute:0,hg:+(e.intHomeScore||0),ag:+(e.intAwayScore||0),hr:0,ar:0};}
 """
 
 # Feed polling + DOM updates for the board page.
@@ -62,22 +88,6 @@ const esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;'
 function bar3(r,h,a){return `<div class='bar3'><div style='flex:${r.home.toFixed(4)};background:var(--home)'></div>`+
  `<div style='flex:${r.draw.toFixed(4)};background:var(--draw)'></div><div style='flex:${r.away.toFixed(4)};background:var(--away)'></div></div>`+
  `<div class='l3'><span><b>${pc(r.home)}</b> home</span><span><b>${pc(r.draw)}</b> draw</span><span><b>${pc(r.away)}</b> away</span></div>`;}
-function espnMinute(st){const ty=st.type||{};if(ty.state==='pre')return 0;if((ty.name||'').includes('HALFTIME'))return 45;
- if(ty.state==='post')return 95;const n=(st.displayClock||'').match(/\\d+/g);if(n)return n.slice(0,2).reduce((a,b)=>a+ +b,0);
- return st.clock?st.clock/60:0;}
-function parseEspn(ev){const c=ev.competitions[0],st=c.status||ev.status||{},ty=st.type||{};
- const side={};for(const t of c.competitors){const s={};for(const x of t.statistics||[])s[x.name]=parseFloat(x.displayValue);
-  side[t.homeAway]={id:t.team&&t.team.id,goals:parseInt(t.score||0),shots:s.totalShots,sot:s.shotsOnTarget,reds:0};}
- for(const d of c.details||[])if(d.redCard){for(const k of ['home','away'])if(side[k].id===(d.team||{}).id)side[k].reds++;}
- const off=/POSTPONED|CANCEL|ABANDON|SUSPEND/.test(ty.name||'');
- return {id:String(ev.id),state:off?'off':ty.state,status:ty.shortDetail||ty.description||'',minute:espnMinute(st),
-  hg:side.home.goals,ag:side.away.goals,hs:side.home.shots,as:side.away.shots,hsot:side.home.sot,asot:side.away.sot,
-  hr:side.home.reds,ar:side.away.reds};}
-function parseTsdb(e){const s=e.strStatus||'NS',live={'1H':1,'HT':1,'2H':1,'ET':1,'LIVE':1}[s];
- const ko=new Date((e.strTimestamp||(e.dateEvent+'T'+(e.strTime||'00:00:00')))+(/Z|\\+/.test(e.strTimestamp||'')?'':'Z'));
- const el=(Date.now()-ko)/60000;const minute=s==='HT'?45:s==='1H'?Math.min(45,el):Math.min(90,Math.max(46,el-15));
- return {id:'tsdb:'+e.idEvent,state:live?'in':(['FT','AET','PEN'].includes(s)?'post':'pre'),status:live?(s==='HT'?'HT':Math.round(minute)+"'"):s,
-  minute:live?minute:0,hg:+(e.intHomeScore||0),ag:+(e.intAwayScore||0),hr:0,ar:0};}
 async function fetchAll(){
  const ymd=new Date().toISOString().slice(0,10).replace(/-/g,''),out=[];
  const codes=[...new Set(Object.values(LD).map(m=>m.src))];
