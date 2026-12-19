@@ -32,13 +32,21 @@ from . import live as lv
 from . import markets as mk
 from . import players as pl
 from .data import DATA_DIR, LEAGUES, load_matches
-from .models import DixonColes, Elo
+from .models import DixonColes, Elo, GlobalDixonColes
 
 STATE_PATH = DATA_DIR / "brain.json"
 MODEL_CACHE = DATA_DIR / "models.pkl"
 MANUAL_RESULTS = DATA_DIR / "manual_results.csv"
 FEED_RESULTS = DATA_DIR / "feed_results.csv"
+WORLD_RESULTS = DATA_DIR / "world_results.csv"
+EXPERTS = ("dc", "elo", "gdc", "gelo", "market")
+EXPERT_NAMES = {"dc": "Dixon-Coles (league)", "elo": "Elo (league)", "gdc": "Dixon-Coles (global)",
+                "gelo": "Elo (global)", "market": "Betting market"}
+EUROPE = ("ucl", "uel", "uecl")
+TIER_ELO = {"en.1": 1500, "es.1": 1500, "de.1": 1500, "it.1": 1500, "fr.1": 1480, "pt.1": 1440, "nl.1": 1430,
+            "be.1": 1400, "tr.1": 1400, "sco.1": 1370, "other": 1330}
 SQUADS = DATA_DIR / "squads.json"
+HEDGE_SEED = DATA_DIR / "hedge_seed.json"   # committed backtest result: starting trust for each brain version
 OUTCOMES = ("home", "draw", "away")
 
 
@@ -110,6 +118,7 @@ class Hyper:
 class BrainState:
     hyper: Hyper = field(default_factory=Hyper)
     expert_loss: dict = field(default_factory=lambda: {"dc": 0.0, "elo": 0.0})
+    expert_loss_eur: dict = field(default_factory=dict)   # separate trust for European cup nights
     rho_offset: float = 0.0
     events: dict = field(default_factory=ev.default_state)
     predictions: list = field(default_factory=list)
@@ -117,12 +126,32 @@ class BrainState:
     journal: list = field(default_factory=list)
     backtest: dict = field(default_factory=dict)
     ingested: list = field(default_factory=list)
+    team_map: dict = field(default_factory=dict)
+    brain_version: int = 1
+
+    def __post_init__(self):
+        for losses in (self.expert_loss, self.expert_loss_eur):
+            base = [v for k, v in losses.items() if k in EXPERTS] or [0.0]
+            for k in EXPERTS:
+                losses.setdefault(k, float(np.mean(base)))
+
+    def losses(self, scope: str = "dom") -> dict:
+        return self.expert_loss_eur if scope == "eur" else self.expert_loss
+
+    def weights(self, available=EXPERTS, scope: str = "dom") -> dict:
+        """Hedge weights over the experts available for a match (softmax of -eta * decayed loss).
+
+        scope "dom" = league matches, "eur" = European cups / cross-league games."""
+        eta = self.hyper.hedge_eta
+        L = self.losses(scope)
+        z = {k: -eta * L[k] for k in available}
+        m = max(z.values())
+        e = {k: math.exp(v - m) for k, v in z.items()}
+        tot = sum(e.values())
+        return {k: v / tot for k, v in e.items()}
 
     def weight_dc(self) -> float:
-        eta = self.hyper.hedge_eta
-        a, b = -eta * self.expert_loss["dc"], -eta * self.expert_loss["elo"]
-        m = max(a, b)
-        return math.exp(a - m) / (math.exp(a - m) + math.exp(b - m))
+        return self.weights(("dc", "elo"))["dc"]
 
     @classmethod
     def load(cls, path: Path = STATE_PATH) -> "BrainState":
@@ -148,11 +177,33 @@ class Brain:
         self.seasons_back = seasons_back
         self.state_path = state_path
         self.state = BrainState.load(state_path)
+        self.upgrade_state()
         self.matches = pd.DataFrame()
         self.fixtures = []
         self.dc: dict[str, DixonColes] = {}
         self.elo: dict[str, Elo] = {}
+        self.gdc: GlobalDixonColes | None = None
+        self.gelo: Elo | None = None
         self.quiet = quiet
+
+    def upgrade_state(self):
+        """A brain restored from an older memory adopts the newer model's starting trust
+        (from the committed backtest) while keeping its prediction history."""
+        if not HEDGE_SEED.exists():
+            return
+        seed = json.loads(HEDGE_SEED.read_text())
+        if self.state.brain_version >= seed.get("version", 0):
+            return
+        self.seed_hedge(seed.get("dom", {}))
+        self.seed_hedge(seed.get("eur", {}), "eur")
+        self.state.brain_version = seed["version"]
+        self.state.journal.append(f"{datetime.now().isoformat(timespec='seconds')}: upgraded to brain v{seed['version']}"
+                                  f" (experts: {', '.join(EXPERT_NAMES[k] for k in seed.get('dom', {}))})")
+
+    def write_seed(self, bt: dict, version: int):
+        HEDGE_SEED.write_text(json.dumps({"version": version, "dom": bt.get("weights", {}),
+                                          "eur": bt.get("weights_eur", {})}, indent=1))
+        self.state.brain_version = version
 
     def log(self, msg: str):
         if not self.quiet:
@@ -175,11 +226,44 @@ class Brain:
                 played = set(zip(self.matches.home, self.matches.away, self.matches.season))
                 self.fixtures = [f for f in self.fixtures
                                  if (f.home, f.away, self.matches.season.max()) not in played]
+        if WORLD_RESULTS.exists():
+            w = pd.read_csv(WORLD_RESULTS, parse_dates=["date"])
+            w = w[w.date >= self.matches.date.min()]
+            self.matches = pd.concat([self.matches, w.drop(columns=["feed_id"], errors="ignore")],
+                                     ignore_index=True).sort_values("date").reset_index(drop=True)
+        if "neutral" not in self.matches:
+            self.matches["neutral"] = False
+        self.matches["neutral"] = self.matches["neutral"].fillna(False).astype(bool)
+        self._team_league = None
         return self
+
+    @property
+    def team_league(self) -> dict:
+        """Each team's current domestic league (European cups don't count)."""
+        if getattr(self, "_team_league", None) is None:
+            dom = self.matches[~self.matches.league.isin(EUROPE)]
+            tl = {}
+            for r in dom[["league", "home", "away"]].itertuples(index=False):
+                tl[r.home] = r.league; tl[r.away] = r.league
+            self._team_league = tl
+        return self._team_league
+
+    def _fit_global(self, df: pd.DataFrame, ref=None):
+        h = self.state.hyper
+        tl = self.team_league
+        first = df.season.min()
+        seen_first = set(df.loc[df.season == first, "home"]) | set(df.loc[df.season == first, "away"])
+        newcomers = {t for t in set(df.home) | set(df.away)
+                     if t not in seen_first and tl.get(t, "other") not in ("other",)}
+        gdc = GlobalDixonColes(xi=h.xi, ridge_team=h.ridge).fit(df, tl, ref=ref, newcomers=newcomers)
+        initial = {t: TIER_ELO.get(tl.get(t, "other"), 1330) - (80 if t in newcomers else 0)
+                   for t in set(df.home) | set(df.away)}
+        gelo = Elo(k=h.elo_k, home_adv=h.elo_home).fit(df, xi=h.xi, initial=initial)
+        return gdc, gelo
 
     def _fingerprint(self) -> str:
         h = self.state.hyper
-        key = f"{len(self.matches)}|{self.matches.date.max()}|{h.xi}|{h.ridge}|{h.elo_k}|{h.elo_home}|{self.leagues}"
+        key = f"v2|{len(self.matches)}|{self.matches.date.max()}|{h.xi}|{h.ridge}|{h.elo_k}|{h.elo_home}|{self.leagues}"
         return hashlib.md5(key.encode()).hexdigest()
 
     def fit(self, force: bool = False):
@@ -189,6 +273,7 @@ class Brain:
                 cached = pickle.loads(MODEL_CACHE.read_bytes())
                 if cached["fp"] == fp:
                     self.dc, self.elo = cached["dc"], cached["elo"]
+                    self.gdc, self.gelo = cached.get("gdc"), cached.get("gelo")
                     return self
             except Exception:
                 pass
@@ -199,7 +284,9 @@ class Brain:
                 continue
             self.dc[lg] = DixonColes(xi=h.xi, ridge=h.ridge).fit(df)
             self.elo[lg] = Elo(k=h.elo_k, home_adv=h.elo_home).fit(df, xi=h.xi)
-        MODEL_CACHE.write_bytes(pickle.dumps({"fp": fp, "dc": self.dc, "elo": self.elo}))
+        self.gdc, self.gelo = self._fit_global(self.matches)
+        MODEL_CACHE.write_bytes(pickle.dumps({"fp": fp, "dc": self.dc, "elo": self.elo,
+                                              "gdc": self.gdc, "gelo": self.gelo}))
         return self
 
     def ready(self, refresh: bool = False):
@@ -219,8 +306,10 @@ class Brain:
                "bayern": "bayern", "bvb": "dortmund", "juve": "juventus", "wolves": "wolverhampton",
                "villa": "aston villa", "real": "real madrid", "om": "marseille", "ol": "lyon"}
 
-    def resolve(self, name: str, cutoff: float = 0.5) -> str:
-        teams = self.all_teams()
+    def resolve(self, name: str, cutoff: float = 0.5, teams: list | None = None) -> str:
+        teams = teams or self.all_teams()
+        if name in teams:
+            return name
         low = _fold(self.ALIASES.get(name.lower().strip(), name.lower().strip()))
         # every word of the query starts a word of the team name ("man city" -> "Manchester City FC")
         words = low.replace(".", " ").split()
@@ -242,8 +331,12 @@ class Brain:
         raise KeyError(f"Unknown team '{name}'. Try `football-ai teams` to list names.")
 
     def league_of(self, team: str) -> str:
-        rows = self.matches[(self.matches.home == team) | (self.matches.away == team)]
-        return rows.iloc[-1].league
+        """Domestic league of a team ("other" if we only see it in European cups)."""
+        if team in self.team_league:
+            return self.team_league[team]
+        if any(f.home == team or f.away == team for f in self.fixtures):
+            return next(f.league for f in self.fixtures if team in (f.home, f.away))
+        return "other"
 
     def form(self, team: str, n: int = 5) -> str:
         rows = self.matches[(self.matches.home == team) | (self.matches.away == team)].tail(n)
@@ -254,46 +347,50 @@ class Brain:
         return out
 
     # ------------------------------------------------------------------ core prediction
-    def rates(self, home: str, away: str, neutral: bool = False, league: str | None = None):
-        lg = league or self.league_of(home)
-        lg_away = self.league_of(away)
-        dc, elo = self.dc.get(lg), self.elo.get(lg)
-        same_league = lg == lg_away and dc is not None and dc.has(home) and dc.has(away)
-        if not same_league:
-            # Cross-league: use each team's own league model vs a league-average opponent.
-            lh, _ = self._vs_average(home, neutral, True)
-            _, la = self._vs_average(away, neutral, False)
-            return {"lam": lh, "mu": la, "rho": -0.05 + self.state.rho_offset, "w_dc": None,
-                    "dc": None, "elo": None, "league": lg, "cross_league": True}
-        l_dc, m_dc = dc.rates(home, away, neutral)
-        l_el, m_el = elo.rates(home, away, neutral)
-        w = self.state.weight_dc()
-        lam = math.exp(w * math.log(l_dc) + (1 - w) * math.log(l_el))
-        mu = math.exp(w * math.log(m_dc) + (1 - w) * math.log(m_el))
-        rho = float(np.clip(dc.rho + self.state.rho_offset, -0.25, 0.25))
-        return {"lam": lam, "mu": mu, "rho": rho, "w_dc": w, "dc": (l_dc, m_dc), "elo": (l_el, m_el),
-                "league": lg, "cross_league": False}
+    def expert_rates(self, home: str, away: str, neutral: bool = False, odds: dict | None = None) -> dict:
+        """Expected goals (home, away) from every expert that can price this match."""
+        out = {}
+        lg_h, lg_a = self.league_of(home), self.league_of(away)
+        dc, elo = self.dc.get(lg_h), self.elo.get(lg_h)
+        if lg_h == lg_a and dc is not None and dc.has(home) and dc.has(away) and elo.has(home) and elo.has(away):
+            out["dc"] = dc.rates(home, away, neutral)
+            out["elo"] = elo.rates(home, away, neutral)
+        if self.gdc is not None and self.gdc.has(home) and self.gdc.has(away):
+            out["gdc"] = self.gdc.rates(home, away, neutral)
+        if self.gelo is not None and self.gelo.has(home) and self.gelo.has(away):
+            out["gelo"] = self.gelo.rates(home, away, neutral)
+        if odds and out:
+            out["market"] = mk.rates_from_odds(odds)
+        return out
 
-    def _vs_average(self, team, neutral, is_home):
-        lg = self.league_of(team)
-        dc = self.dc[lg]
-        i = dc.teams.index(team)
-        hm = 0 if neutral else dc.home
-        if is_home:
-            return math.exp(dc.intercept + hm + dc.att[i]), math.exp(dc.intercept - dc.dfn[i])
-        return math.exp(dc.intercept + hm - dc.dfn[i]), math.exp(dc.intercept + dc.att[i])
+    def rates(self, home: str, away: str, neutral: bool = False, odds: dict | None = None):
+        ex = self.expert_rates(home, away, neutral, odds)
+        if not ex:
+            raise KeyError(f"No model can price {home} v {away} yet (no matches in the data).")
+        same = "dc" in ex
+        scope = "dom" if same else "eur"
+        w = self.state.weights(tuple(ex), scope)
+        lam = math.exp(sum(w[k] * math.log(ex[k][0]) for k in ex))
+        mu = math.exp(sum(w[k] * math.log(ex[k][1]) for k in ex))
+        base_rho = self.dc[self.league_of(home)].rho if same else (self.gdc.rho if self.gdc else -0.05)
+        rho = float(np.clip(base_rho + self.state.rho_offset, -0.25, 0.25))
+        return {"lam": lam, "mu": mu, "rho": rho, "experts": ex, "weights": w,
+                "w_dc": w.get("dc"), "dc": ex.get("dc"), "elo": ex.get("elo"),
+                "league": self.league_of(home), "cross_league": not same, "scope": scope}
 
-    def predict(self, home: str, away: str, neutral: bool = False) -> dict:
+    def predict(self, home: str, away: str, neutral: bool = False, odds: dict | None = None) -> dict:
         self.ready()
         home, away = self.resolve(home), self.resolve(away)
-        r = self.rates(home, away, neutral)
+        r = self.rates(home, away, neutral, odds)
         out = mk.all_markets(r["lam"], r["mu"], r["rho"])
         res = out["result"]
         out["incidents"] = ev.incident_markets(self.state.events, r["lam"], r["mu"], res["home"], res["away"])
         squads = pl.load_squads(SQUADS)
         out["scorers"] = {"home": pl.scorer_markets(home, r["lam"], r["mu"], squads),
                           "away": pl.scorer_markets(away, r["mu"], r["lam"], squads)}
-        out["components"] = {k: r[k] for k in ("dc", "elo", "w_dc", "rho", "league", "cross_league")}
+        out["components"] = {k: r[k] for k in ("dc", "elo", "w_dc", "rho", "league", "cross_league", "experts", "weights", "scope")}
+        if odds:
+            out["market_odds"] = odds
         out["teams"] = {"home": home, "away": away}
         out["context"] = self._context(home, away, r["league"])
         out["confidence"] = self._confidence(out)
@@ -322,10 +419,10 @@ class Brain:
         return {"pick": max(p, key=p.get), "pick_prob": top, "uncertainty": entropy, "label": label,
                 "model_backtest_accuracy": bt.get("accuracy")}
 
-    def live(self, home: str, away: str, state: lv.LiveState, neutral: bool = False) -> dict:
+    def live(self, home: str, away: str, state: lv.LiveState, neutral: bool = False, odds: dict | None = None) -> dict:
         self.ready()
         home, away = self.resolve(home), self.resolve(away)
-        r = self.rates(home, away, neutral)
+        r = self.rates(home, away, neutral, odds)
         out = lv.run(r["lam"], r["mu"], state)
         rem = out["remaining_fraction"]
         p = out["result"]
@@ -341,37 +438,44 @@ class Brain:
         return out
 
     # ------------------------------------------------------------------ learning
-    def _snapshot(self, home, away, league, date) -> dict | None:
+    def _snapshot(self, home, away, league, date, odds: dict | None = None, neutral: bool = False) -> dict | None:
         try:
-            r = self.rates(home, away)
+            r = self.rates(home, away, neutral, odds)
         except Exception:
             return None
-        if r["cross_league"]:
-            return None
+
         def probs(l, m, rho):
             mat = mk.score_matrix(l, m, rho)
-            o = mk.outcome_probs(mat)
             tot = np.add.outer(np.arange(mat.shape[0]), np.arange(mat.shape[0]))
-            return o, float(mat[tot >= 3].sum()), mk.top_scores(mat, 1)[0][0]
+            return mk.outcome_probs(mat), float(mat[tot >= 3].sum()), mk.top_scores(mat, 1)[0][0]
         pb, o25, top = probs(r["lam"], r["mu"], r["rho"])
-        pdc, _, _ = probs(*r["dc"], r["rho"])
-        pel, _, _ = probs(*r["elo"], r["rho"])
-        return {"id": f"{date}|{home}|{away}", "league": league, "date": str(date)[:10], "home": home,
-                "away": away, "lam": r["lam"], "mu": r["mu"], "p": pb, "p_dc": pdc, "p_elo": pel,
-                "p_over25": o25, "top_score": top, "w_dc": r["w_dc"],
-                "made_at": datetime.now().isoformat(timespec="seconds"), "graded": False}
+        p_exp = {k: probs(l, m, r["rho"])[0] for k, (l, m) in r["experts"].items()}
+        model_keys = [k for k in r["experts"] if k != "market"]
+        wm = self.state.weights(tuple(model_keys), r["scope"])
+        lm = math.exp(sum(wm[k] * math.log(r["experts"][k][0]) for k in model_keys))
+        mm = math.exp(sum(wm[k] * math.log(r["experts"][k][1]) for k in model_keys))
+        snap = {"id": f"{date}|{home}|{away}", "league": league, "date": str(date)[:10], "home": home,
+                "away": away, "lam": r["lam"], "mu": r["mu"], "p": pb, "p_experts": p_exp,
+                "p_model": probs(lm, mm, r["rho"])[0], "p_over25": o25, "top_score": top,
+                "weights": r["weights"], "cross_league": r["cross_league"], "made_at": datetime.now().isoformat(timespec="seconds"), "graded": False}
+        if odds:
+            snap["market"] = {k: odds[k] for k in ("home", "draw", "away")}
+        return snap
 
     def grade(self) -> list[dict]:
         """Grade logged predictions that now have results and learn from them."""
         st, h = self.state, self.state.hyper
         res_idx = {(str(r.date.date()), r.home, r.away): (r.hg, r.ag) for r in self.matches.itertuples()}
-        by_pair = {(r.home, r.away, r.season): (r.hg, r.ag) for r in self.matches.itertuples()}
+        by_pair = {(r.home, r.away, r.season): (r.hg, r.ag) for r in self.matches.itertuples()
+                   if r.league not in EUROPE}
         season = self.matches.season.max()
         newly = []
         for p in st.predictions:
             if p["graded"]:
                 continue
-            score = res_idx.get((p["date"], p["home"], p["away"])) or by_pair.get((p["home"], p["away"], season))
+            score = res_idx.get((p["date"], p["home"], p["away"]))
+            if score is None and p.get("league") not in EUROPE:
+                score = by_pair.get((p["home"], p["away"], season))
             if score is None:
                 continue
             hg, ag = score
@@ -380,9 +484,13 @@ class Brain:
                      rps=rps(p["p"], o), logloss=logloss(p["p"], o), brier=brier(p["p"], o),
                      correct=max(p["p"], key=p["p"].get) == o, exact_hit=p["top_score"] == f"{hg}-{ag}",
                      o25_brier=(p["p_over25"] - (1.0 if hg + ag >= 3 else 0.0)) ** 2)
-            # Hedge update (with forgetting, so the agent adapts if one expert goes cold)
-            for k, key in (("dc", "p_dc"), ("elo", "p_elo")):
-                st.expert_loss[k] = st.expert_loss[k] * h.hedge_decay + logloss(p[key], o)
+            pe = p.get("p_experts") or {k: p[f"p_{k}"] for k in ("dc", "elo") if f"p_{k}" in p}
+            blend_ll = logloss(p["p"], o)
+            # Hedge update with forgetting. Experts that couldn't price this match take the blend's
+            # loss, so missing a match is neither rewarded nor punished.
+            L = st.losses("eur" if p.get("league") in EUROPE or p.get("cross_league") else "dom")
+            for k in EXPERTS:
+                L[k] = L[k] * h.hedge_decay + (logloss(pe[k], o) if k in pe else blend_ll)
             # Draw calibration: predicted more draws than happened -> raise rho (fewer draws)
             st.rho_offset = float(np.clip(st.rho_offset - h.draw_lr * ((o == "draw") - p["p"]["draw"]), -0.12, 0.12))
             newly.append(p)
@@ -390,9 +498,11 @@ class Brain:
             m = summarise(newly)
             m["date"] = datetime.now().isoformat(timespec="seconds")
             st.metrics_history.append(m)
+            top = sorted(st.weights().items(), key=lambda kv: -kv[1])[:3]
             st.journal.append(f"{m['date']}: graded {m['n']} predictions, accuracy {m['accuracy']:.0%}, "
-                              f"RPS {m['rps']:.3f}; trust in Dixon-Coles now {st.weight_dc():.0%}, "
-                              f"draw correction {st.rho_offset:+.3f}")
+                              f"RPS {m['rps']:.3f}; most trusted: "
+                              + ", ".join(f"{EXPERT_NAMES[k]} {v:.0%}" for k, v in top)
+                              + f"; draw correction {st.rho_offset:+.3f}")
         return newly
 
     def log_upcoming(self, per_league: int = 10) -> list[dict]:
@@ -436,10 +546,15 @@ class Brain:
         ev.log_match(self.state.events, counts)
         self.state.save(self.state_path)
 
-    def resolve_feed(self, name: str) -> str:
-        from .feeds import ESPN_ALIASES
+    def resolve_feed(self, name: str, top5_only: bool = False) -> str:
+        from .feeds import ESPN_ALIASES, TOP5
         key = _fold(name).strip()
-        return self.resolve(ESPN_ALIASES.get(key, name), cutoff=0.85)
+        teams = None
+        if top5_only:
+            top = self.matches[self.matches.league.isin(TOP5)]
+            fx = {t for f in self.fixtures for t in (f.home, f.away)}
+            teams = sorted(set(top.home) | set(top.away) | fx)
+        return self.resolve(ESPN_ALIASES.get(key, name), cutoff=0.85, teams=teams)
 
     def sync_feed(self, matches) -> dict:
         """Store finished feed matches as results and learn incident rates from them (once per match)."""
@@ -486,7 +601,8 @@ class Brain:
         from .data import Fixture
         full = self.matches
         saved_state = self.state
-        self.state = BrainState(hyper=saved_state.hyper, expert_loss=dict(saved_state.expert_loss))
+        self.state = BrainState(hyper=saved_state.hyper, expert_loss=dict(saved_state.expert_loss),
+                                expert_loss_eur=dict(saved_state.expert_loss_eur))
         t = pd.Timestamp(start)
         weekly = []
         try:
@@ -495,6 +611,7 @@ class Brain:
                 self.matches = full[full.date < t]
                 if wk % refit_every == 0:
                     self.dc, self.elo = {}, {}
+                    self.gdc = self.gelo = None
                     h = self.state.hyper
                     for lg in self.leagues:
                         df = self.matches[self.matches.league == lg]
@@ -522,64 +639,134 @@ class Brain:
         return weekly
 
     # ------------------------------------------------------------------ evaluation + tuning
+    @staticmethod
+    def _team_league_from(df: pd.DataFrame) -> dict:
+        tl = {}
+        for r in df[~df.league.isin(EUROPE)][["league", "home", "away"]].itertuples(index=False):
+            tl[r.home] = r.league; tl[r.away] = r.league
+        return tl
+
     def backtest(self, seasons: int = 1, step_days: int = 21, hyper: Hyper | None = None,
-                 leagues=None) -> dict:
-        """Walk-forward: refit every `step_days` on data strictly before the window, predict it."""
+                 leagues=None, use_global: bool = True) -> dict:
+        """Walk-forward: every `step_days`, refit on data strictly before the window, predict it.
+
+        Scores each expert, the old two-expert blend and the full blend on domestic matches, and
+        the global experts on European-cup matches. Blend weights are cross-fitted (fit on one
+        half of the matches, scored on the other) so the reported gain is out-of-sample.
+        """
         h = hyper or self.state.hyper
         leagues = leagues or self.leagues
-        rows = {"dc": [], "elo": [], "blend": [], "base": []}
-        lam_store = []
-        all_seasons = sorted(self.matches.season.unique())
-        test_seasons = [s for s in all_seasons if (self.matches.season == s).sum() > 100][-seasons - 1:-1] \
+        dom_all = self.matches[self.matches.league.isin(leagues)]
+        all_seasons = sorted(dom_all.season.unique())
+        test_seasons = [s_ for s_ in all_seasons if (dom_all.season == s_).sum() > 100][-seasons - 1:-1] \
             or all_seasons[-1:]
-        for lg in leagues:
-            df = self.matches[self.matches.league == lg]
-            test = df[df.season.isin(test_seasons)]
-            if test.empty:
+        test = self.matches[self.matches.season.isin(test_seasons) &
+                            (self.matches.league.isin(leagues) | (self.matches.league.isin(EUROPE) & use_global))]
+        recs = []
+        t, end = test.date.min(), test.date.max()
+        while t <= end:
+            window = test[(test.date >= t) & (test.date < t + pd.Timedelta(days=step_days))]
+            train = self.matches[self.matches.date < t]
+            t += pd.Timedelta(days=step_days)
+            if window.empty or len(train) < 500:
                 continue
-            start, end = test.date.min(), test.date.max()
-            t = start
-            while t <= end:
-                train = df[df.date < t]
-                window = test[(test.date >= t) & (test.date < t + pd.Timedelta(days=step_days))]
-                t += pd.Timedelta(days=step_days)
-                if window.empty or len(train) < 200:
+            gdc = gelo = None
+            if use_global:
+                tl = self._team_league_from(train)
+                saved, self._team_league = getattr(self, "_team_league", None), tl
+                gdc, gelo = self._fit_global(train, ref=window.date.min())
+                self._team_league = saved
+            local = {}
+            for lg in leagues:
+                tr = train[train.league == lg]
+                if len(tr) > 200 and (window.league == lg).any():
+                    local[lg] = (DixonColes(xi=h.xi, ridge=h.ridge).fit(tr, ref=window.date.min()),
+                                 Elo(k=h.elo_k, home_adv=h.elo_home).fit(tr, xi=h.xi))
+            for r in window.itertuples():
+                ex, rho = {}, None
+                if r.league in local:
+                    dc, elo = local[r.league]
+                    if dc.has(r.home) and dc.has(r.away) and elo.has(r.home) and elo.has(r.away):
+                        ex["dc"] = dc.rates(r.home, r.away); ex["elo"] = elo.rates(r.home, r.away); rho = dc.rho
+                if gdc is not None and gdc.has(r.home) and gdc.has(r.away):
+                    ex["gdc"] = gdc.rates(r.home, r.away, bool(r.neutral))
+                    rho = gdc.rho if rho is None else rho
+                if gelo is not None and gelo.has(r.home) and gelo.has(r.away):
+                    ex["gelo"] = gelo.rates(r.home, r.away, bool(r.neutral))
+                if not ex:
                     continue
-                dc = DixonColes(xi=h.xi, ridge=h.ridge).fit(train, ref=window.date.min())
-                elo = Elo(k=h.elo_k, home_adv=h.elo_home).fit(train, xi=h.xi)
-                base = train.tail(760)
-                bp = {"home": (base.hg > base.ag).mean(), "draw": (base.hg == base.ag).mean(),
-                      "away": (base.hg < base.ag).mean()}
-                for r in window.itertuples():
-                    if not (dc.has(r.home) and dc.has(r.away) and elo.has(r.home) and elo.has(r.away)):
-                        continue
-                    o = outcome_of(r.hg, r.ag)
-                    ld, md = dc.rates(r.home, r.away); le, me = elo.rates(r.home, r.away)
-                    lam_store.append((ld, md, le, me, dc.rho, r.hg, r.ag))
-                    for name, (l, m) in (("dc", (ld, md)), ("elo", (le, me))):
-                        mat = mk.score_matrix(l, m, dc.rho)
-                        rows[name].append(self._row(mat, r.hg, r.ag))
-                    rows["base"].append({"rps": rps(bp, o), "logloss": logloss(bp, o), "brier": brier(bp, o),
-                                         "correct": o == "home"})
-        # best static blend weight on the stored rates
-        best_w, best_ll = 0.5, float("inf")
-        for w in np.linspace(0, 1, 11):
-            ll = 0.0
-            for ld, md, le, me, rho, hg, ag in lam_store:
-                l = math.exp(w * math.log(ld) + (1 - w) * math.log(le))
-                m = math.exp(w * math.log(md) + (1 - w) * math.log(me))
-                ll += logloss(mk.outcome_probs(mk.score_matrix(l, m, rho)), outcome_of(hg, ag))
-            if ll < best_ll:
-                best_w, best_ll = w, ll
-        for ld, md, le, me, rho, hg, ag in lam_store:
-            l = math.exp(best_w * math.log(ld) + (1 - best_w) * math.log(le))
-            m = math.exp(best_w * math.log(md) + (1 - best_w) * math.log(me))
-            rows["blend"].append(self._row(mk.score_matrix(l, m, rho), hg, ag))
-        out = {k: summarise(v) for k, v in rows.items()}
-        out["calibration"] = calibration(rows["blend"])
-        out["best_blend_weight_dc"] = best_w
-        out["test_seasons"] = list(test_seasons)
+                kind = "eur" if r.league in EUROPE else "dom"
+                ref = train[train.league == r.league].tail(760) if kind == "dom" else train[train.league.isin(EUROPE)].tail(600)
+                bp = {"home": (ref.hg > ref.ag).mean(), "draw": (ref.hg == ref.ag).mean(), "away": (ref.hg < ref.ag).mean()}
+                recs.append({"ex": ex, "rho": rho, "hg": r.hg, "ag": r.ag, "kind": kind, "base": bp})
+
+        self._last_recs = recs
+        out = {"test_seasons": list(test_seasons)}
+        o_of = lambda r: outcome_of(r["hg"], r["ag"])
+        for kind, keys in (("dom", ("dc", "elo", "gdc", "gelo")), ("eur", ("gdc", "gelo"))):
+            rs = [r for r in recs if r["kind"] == kind]
+            if not rs:
+                continue
+            res = {"base": summarise([{"rps": rps(r["base"], o_of(r)), "logloss": logloss(r["base"], o_of(r)),
+                                       "brier": brier(r["base"], o_of(r)), "correct": o_of(r) == "home"} for r in rs])}
+            for k in keys:
+                sub = [r for r in rs if k in r["ex"]]
+                if sub:
+                    res[k] = summarise([self._row(mk.score_matrix(*r["ex"][k], r["rho"]), r["hg"], r["ag"]) for r in sub])
+            full = [r for r in rs if all(k in r["ex"] for k in keys if k in res)]
+            ks = [k for k in keys if k in res]
+            blends = {"blend": ks}
+            if kind == "dom":
+                blends["blend_local"] = ["dc", "elo"]
+            for name, bk in blends.items():
+                rows_cf = []
+                h2 = len(full) // 2   # cross-fit on time halves: weights from one half, scored on the other
+                for fit_rs, test_rs in ((full[:h2], full[h2:]), (full[h2:], full[:h2])):
+                    w = self._opt_weights(fit_rs, bk)
+                    rows_cf += [self._row(self._blend_matrix(r, w), r["hg"], r["ag"]) for r in test_rs]
+                res[name] = summarise(rows_cf)
+                res[name + "_weights"] = self._opt_weights(full, bk)
+                if name == "blend":
+                    res["calibration"] = calibration(rows_cf)
+            out[kind] = res
+        # flat keys kept for the CLI / board / tune
+        dom = out.get("dom", {})
+        for k in ("base", "dc", "elo", "gdc", "gelo", "blend", "blend_local", "calibration"):
+            if k in dom:
+                out[k] = dom[k]
+        out["weights"] = dom.get("blend_weights", {})
+        out["weights_eur"] = out.get("eur", {}).get("blend_weights", {})
+        out["best_blend_weight_dc"] = dom.get("blend_local_weights", {}).get("dc", 0.5)
         return out
+
+    @staticmethod
+    def _blend_matrix(r, w):
+        l = math.exp(sum(w[k] * math.log(r["ex"][k][0]) for k in w))
+        m = math.exp(sum(w[k] * math.log(r["ex"][k][1]) for k in w))
+        return mk.score_matrix(l, m, r["rho"])
+
+    @staticmethod
+    def _opt_weights(rs, keys, shrink: float = 0.01) -> dict:
+        """Blend weights (softmax) that minimise log loss on the given records.
+
+        A KL penalty pulls them toward equal weights: experts that look better on one stretch
+        of matches rarely stay better, and unregularised weights lost out of sample."""
+        from scipy.optimize import minimize
+        keys = list(keys)
+        if len(keys) == 1 or not rs:
+            return {k: 1 / len(keys) for k in keys}
+        L = np.log([[r["ex"][k][0] for k in keys] for r in rs]); M = np.log([[r["ex"][k][1] for k in keys] for r in rs])
+        rho = np.array([r["rho"] for r in rs])
+        idx = np.array([OUTCOMES.index(outcome_of(r["hg"], r["ag"])) for r in rs])
+
+        def loss(z):
+            w = np.exp(z - z.max()); w /= w.sum()
+            p = mk.outcome_probs_vec(np.exp(L @ w), np.exp(M @ w), rho)
+            return (-np.mean(np.log(np.clip(p[np.arange(len(idx)), idx], 1e-9, None)))
+                    + shrink * float(np.sum(w * np.log(w * len(keys) + 1e-12))))
+        z = minimize(loss, np.zeros(len(keys)), method="Nelder-Mead", options={"xatol": 1e-3, "fatol": 1e-7}).x
+        w = np.exp(z - z.max()); w /= w.sum()
+        return {k: float(v) for k, v in zip(keys, w)}
 
     @staticmethod
     def _row(mat, hg, ag):
@@ -591,6 +778,17 @@ class Brain:
                 "correct": max(p, key=p.get) == o, "exact_hit": mk.top_scores(mat, 1)[0][0] == f"{hg}-{ag}",
                 "o25_brier": (o25 - (1.0 if hg + ag >= 3 else 0.0)) ** 2}
 
+    def seed_hedge(self, weights: dict, scope: str = "dom"):
+        """Set Hedge losses so current trust equals the backtest's best blend (market starts average)."""
+        if not weights:
+            return
+        eta = self.state.hyper.hedge_eta
+        w = {k: min(max(v, 0.01), 0.99) for k, v in weights.items()}
+        loss = {k: -math.log(v) / eta for k, v in w.items()}
+        mean = float(np.mean(list(loss.values())))
+        L = self.state.losses(scope)
+        L.clear(); L.update({k: loss.get(k, mean) for k in EXPERTS})
+
     def tune(self, leagues=None, quick: bool = False) -> dict:
         """Grid-search hyperparameters by walk-forward RPS, then set the Hedge prior to the best blend."""
         self.ready()
@@ -601,24 +799,22 @@ class Brain:
         best, best_score = None, float("inf")
         for xi, ridge in grid_dc:
             h = Hyper(**{**asdict(base), "xi": xi, "ridge": ridge})
-            r = self.backtest(hyper=h, leagues=leagues, step_days=28)
+            r = self.backtest(hyper=h, leagues=leagues, step_days=28, use_global=False)
             score = r["dc"]["rps"]
             self.log(f"   xi={xi:<7} ridge={ridge:<4} -> Dixon-Coles RPS {score:.4f}")
             if score < best_score:
                 best, best_score = h, score
         for k in ((15.0, 20.0, 30.0) if not quick else (20.0, 30.0)):
             h = Hyper(**{**asdict(best), "elo_k": k})
-            r = self.backtest(hyper=h, leagues=leagues, step_days=28)
+            r = self.backtest(hyper=h, leagues=leagues, step_days=28, use_global=False)
             self.log(f"   elo_k={k:<5} -> Elo RPS {r['elo']['rps']:.4f}, blend RPS {r['blend']['rps']:.4f}")
             if r["blend"]["rps"] < best_score:
-                best, best_score, best_r = h, r["blend"]["rps"], r
-        if "best_r" not in locals():
-            best_r = self.backtest(hyper=best, leagues=leagues, step_days=28)
+                best, best_score = h, r["blend"]["rps"]
+        self.log("   full backtest with the global experts...")
+        best_r = self.backtest(hyper=best, leagues=leagues, step_days=28)
         self.state.hyper = best
-        # Seed Hedge so that its weight equals the best static blend from the backtest.
-        w = min(max(best_r["best_blend_weight_dc"], 0.02), 0.98)
-        diff = math.log(w / (1 - w)) / best.hedge_eta
-        self.state.expert_loss = {"dc": 0.0, "elo": diff}
+        self.seed_hedge(best_r["weights"])
+        self.seed_hedge(best_r.get("weights_eur", {}), "eur")
         self.state.backtest = best_r
         self.state.journal.append(f"{datetime.now().isoformat(timespec='seconds')}: tuned -> {asdict(best)}, "
                                   f"blend RPS {best_r['blend']['rps']:.4f}")

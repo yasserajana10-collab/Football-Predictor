@@ -129,3 +129,39 @@ def _highest_half(lam, mu):
 
 def fair_odds(p: float) -> float:
     return float("inf") if p <= 0 else 1.0 / p
+
+
+def outcome_probs_vec(lam, mu, rho=0.0, max_goals: int = MAX_GOALS) -> np.ndarray:
+    """Vectorised 1X2 for many matches at once -> array (n, 3) of home/draw/away."""
+    lam = np.asarray(lam, float); mu = np.asarray(mu, float)
+    rho = np.broadcast_to(np.asarray(rho, float), lam.shape)
+    g = np.arange(max_goals + 1)
+    ph = poisson.pmf(g[None, :], lam[:, None]); pa = poisson.pmf(g[None, :], mu[:, None])
+    m = ph[:, :, None] * pa[:, None, :]
+    m[:, 0, 0] *= np.clip(1 - lam * mu * rho, 1e-6, None)
+    m[:, 0, 1] *= np.clip(1 + lam * rho, 1e-6, None)
+    m[:, 1, 0] *= np.clip(1 + mu * rho, 1e-6, None)
+    m[:, 1, 1] *= np.clip(1 - rho, 1e-6, None)
+    m /= m.sum(axis=(1, 2), keepdims=True)
+    tri = np.subtract.outer(g, g)
+    return np.stack([m[:, tri > 0].sum(1), m[:, tri == 0].sum(1), m[:, tri < 0].sum(1)], axis=1)
+
+
+def rates_from_odds(odds: dict) -> tuple[float, float]:
+    """Back out the expected goals (home, away) implied by bookmaker 1X2 (+ total) probabilities."""
+    from scipy.optimize import minimize
+    target = np.array([odds["home"], odds["draw"], odds["away"]])
+    line, p_over = odds.get("total"), odds.get("over")
+
+    def loss(z):
+        l, m = np.exp(z)
+        mat = score_matrix(l, m)
+        o = outcome_probs(mat)
+        err = np.sum((np.array([o["home"], o["draw"], o["away"]]) - target) ** 2)
+        if line and p_over is not None:
+            g = np.arange(mat.shape[0]); tot = np.add.outer(g, g)
+            err += (float(mat[tot > line].sum()) - p_over) ** 2
+        return err
+    res = minimize(loss, np.log([1.45, 1.15]), method="Nelder-Mead", options={"xatol": 1e-4, "fatol": 1e-8})
+    l, m = np.exp(res.x)
+    return float(l), float(m)

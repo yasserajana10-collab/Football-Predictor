@@ -14,9 +14,9 @@ python -m football_ai predict arsenal "man city"
 python -m football_ai report arsenal "man city" --html dashboards/match.html
 ```
 
-## 🔴 Live board (Premier League · Bundesliga · La Liga)
+## 🔴 Live board (Premier League · Bundesliga · La Liga · Champions League)
 ```bash
-python -m football_ai sync      # pull the latest results from the live feed + learn (run once)
+python -m football_ai sync      # latest results: top 5 + UCL/UEL/UECL + 5 extra leagues, then learn
 python -m football_ai serve     # http://localhost:8000: auto-refreshing, keeps learning while it runs
 python -m football_ai board     # one-off static snapshot -> dashboards/board/index.html
 ```
@@ -69,8 +69,16 @@ corners. Live mode adds **next goal**, goal in next 10/15 min and rest-of-match 
 * **Dixon-Coles**: attack/defence strength per team + home advantage, time-decayed (recent games weigh
   more), low-score correction (rho), ridge shrinkage; promoted teams start weaker.
 * **Elo**: goal-difference-aware ratings, mapped to expected goals with a fitted log-linear link.
-* Blended in log-goal space. The blend weight is **learned online** (Hedge / multiplicative weights):
-  whichever expert has been predicting better lately gets more trust.
+* **Global Dixon-Coles** (brain v2): one model over the top 5, Portugal, Netherlands, Belgium, Scotland,
+  Turkey *and* every Champions / Europa / Conference League game since 2023. League strength + team
+  strength, so cup nights teach it how strong each league is (Premier League ≈ +0.70, Scottish ≈ −0.81
+  in log-goals). This is what prices Benfica v Bayern or Celtic v Real Madrid.
+* **Global Elo**: one rating pool across all of it, start ratings by league tier.
+* **Betting market**: when the feed has odds, the implied expected goals become a fifth expert.
+* Blended in log-goal space. Trust is **learned online** (Hedge / multiplicative weights), separately for
+  league games and European nights: whichever expert has been predicting better lately gets more trust.
+  Starting trust comes from the walk-forward backtest (`backtest --seed N`), regularised toward equal
+  weights because unregularised "optimal" weights lost out of sample.
 
 **Live engine**: exact minute-by-minute Markov chain over the scoreline:
 goal rate rises through the match (~55% of goals after half-time), stoppage time,
@@ -87,13 +95,30 @@ The open data has no incident data, so treat these as priors until you feed it r
 3. Hedge shifts trust between experts; draw calibration nudges rho if it over/under-calls draws
 4. both experts are refit on all data; `tune` re-picks hyperparameters by walk-forward backtest
 
-## Measured performance (walk-forward, 2025-26, 5 leagues, 1,725 matches never seen in training)
+## Measured performance (walk-forward, 2025-26, matches never seen in training)
+Domestic, top 5 leagues, 1,728 matches:
+
 | model | accuracy | RPS ↓ | log loss ↓ |
 |---|---|---|---|
-| baseline (league frequencies) | 43.9% | 0.2293 | 1.073 |
-| Elo | 50.9% | 0.2035 | 0.997 |
-| Dixon-Coles | 51.5% | 0.2035 | 0.997 |
-| **blend (shipped)** | **51.4%** | **0.2030** | **0.995** |
+| baseline (league frequencies) | 43.9% | 0.2294 | 1.074 |
+| Dixon-Coles (league) | 51.6% | 0.2033 | 0.997 |
+| Elo (league) | 51.0% | 0.2034 | 0.997 |
+| Dixon-Coles (global) | 51.3% | 0.2028 | 0.995 |
+| Elo (global) | 51.6% | 0.2029 | 0.996 |
+| blend v1 (league experts) | 51.1% | 0.2030 | 0.996 |
+| **blend v2 (shipped)** | **51.3%** | **0.2025** | **0.994** |
+
+European cups (UCL / UEL / UECL), 517 matches:
+
+| model | accuracy | RPS ↓ | log loss ↓ |
+|---|---|---|---|
+| baseline | 48.9% | 0.2356 | 1.029 |
+| Dixon-Coles (global) | 56.5% | 0.2105 | 0.963 |
+| Elo (global) | 55.9% | 0.2169 | 0.987 |
+| **blend v2 (shipped)** | **55.9%** | **0.2104** | **0.964** |
+
+Blend weights are cross-fitted on time halves (fit on one, scored on the other), so these are honest.
+The board also tracks **brain vs bookmakers** on the same graded matches: the market is the bar to beat.
 
 Most-likely exact score hits ~12–13% of the time, which is about the ceiling for exact scores.
 
@@ -106,4 +131,4 @@ or goal shares to get named scorer markets (otherwise you get clearly labelled p
 ## Files
 `football_ai/` → `data.py` (feed) · `models.py` (Dixon-Coles, Elo) · `markets.py` · `live.py` (in-play chain) ·
 `events.py` (VAR/cards/corners) · `players.py` (scorers) · `brain.py` (agent, learning, backtest, tuning) ·
-`report.py` (match dashboard) · `feeds.py` (live feed) · `board.py` (live board) · `serve.py` (server) · `cli.py`. Agent memory: `data/brain.json`. Tests: `pytest`.
+`report.py` (match dashboard) · `feeds.py` (live feed + odds) · `world.py` (cups + extra leagues, team ids) · `board.py` (live board) · `serve.py` (server) · `cli.py`. Agent memory: `data/brain.json`. Tests: `pytest`.

@@ -13,6 +13,7 @@ from pathlib import Path
 from . import board as bd
 from . import feeds
 from . import report
+from . import world
 
 
 class Engine:
@@ -27,7 +28,8 @@ class Engine:
         matches = feeds.window(self.leagues, self.days_back, self.days_ahead)
         with self.lock:
             before = len(self.brain.state.ingested)
-            sync = self.brain.sync_feed(matches)
+            sync = self.brain.sync_feed([m for m in matches if m.league in feeds.TOP5])
+            world.ingest(self.brain, [m for m in matches if m.league not in feeds.TOP5])
             if len(self.brain.state.ingested) > before:
                 print(f"🧠 {len(self.brain.state.ingested) - before} new results -> learning cycle")
                 self.brain.quiet = True

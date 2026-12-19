@@ -13,7 +13,13 @@ from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta, timezone
 
 ESPN = "https://site.api.espn.com/apis/site/v2/sports/soccer/{code}/scoreboard"
-ESPN_CODES = {"en.1": "eng.1", "de.1": "ger.1", "es.1": "esp.1", "it.1": "ita.1", "fr.1": "fra.1"}
+ESPN_CODES = {"en.1": "eng.1", "de.1": "ger.1", "es.1": "esp.1", "it.1": "ita.1", "fr.1": "fra.1",
+              # European cups and the domestic leagues of regular UCL sides (they link league strengths)
+              "ucl": "uefa.champions", "uel": "uefa.europa", "uecl": "uefa.europa.conf",
+              "pt.1": "por.1", "nl.1": "ned.1", "be.1": "bel.1", "sco.1": "sco.1", "tr.1": "tur.1"}
+TOP5 = ("en.1", "de.1", "es.1", "it.1", "fr.1")
+EUROPE = ("ucl", "uel", "uecl")
+OTHER_DOMESTIC = ("pt.1", "nl.1", "be.1", "sco.1", "tr.1")
 
 # ESPN display names that our name matcher can't work out on its own -> a query the brain resolves
 ESPN_ALIASES = {
@@ -54,6 +60,10 @@ class FeedMatch:
     incidents: list = field(default_factory=list)
     home_form: str = ""
     away_form: str = ""
+    home_id: str = ""
+    away_id: str = ""
+    neutral: bool = False
+    odds: dict | None = None       # {"home","draw","away": implied prob (margin removed), "total": line, "over": prob}
 
     def count(self, kind: str, side: str | None = None) -> int:
         return sum(1 for i in self.incidents if i.kind == kind and (side is None or i.side == side))
@@ -148,6 +158,7 @@ def parse_event(ev: dict, league: str) -> FeedMatch | None:
         except ValueError:
             return 0
 
+    odds = parse_odds(comp.get("odds"))
     kick = ev.get("date") or comp.get("date")
     kickoff = datetime.fromisoformat(kick.replace("Z", "+00:00")) if kick else datetime.now(timezone.utc)
     return FeedMatch(
@@ -157,10 +168,65 @@ def parse_event(ev: dict, league: str) -> FeedMatch | None:
         minute=_minute(status), home_goals=score(teams["home"]), away_goals=score(teams["away"]),
         stats=stats, incidents=incidents,
         home_form=teams["home"].get("form", "") or "", away_form=teams["away"].get("form", "") or "",
+        home_id=str(teams["home"].get("id") or teams["home"]["team"].get("id", "")),
+        away_id=str(teams["away"].get("id") or teams["away"]["team"].get("id", "")),
+        neutral=bool(comp.get("neutralSite")), odds=odds,
     )
 
 
+def _american(ml) -> float | None:
+    """American moneyline -> decimal odds."""
+    try:
+        ml = float(str(ml).replace("+", ""))
+    except (TypeError, ValueError):
+        return None
+    if ml == 0:
+        return None
+    return 1 + (ml / 100 if ml > 0 else 100 / -ml)
+
+
+def parse_odds(raw) -> dict | None:
+    """Bookmaker 1X2 (+ total) -> fair probabilities with the bookmaker margin removed."""
+    for o in raw or []:
+        if not isinstance(o, dict):
+            continue
+        ml = o.get("moneyline") or {}
+        pick = lambda side: ((ml.get(side) or {}).get("close") or (ml.get(side) or {}).get("open") or {}).get("odds")
+        h = _american(pick("home") or (o.get("homeTeamOdds") or {}).get("moneyLine"))
+        a = _american(pick("away") or (o.get("awayTeamOdds") or {}).get("moneyLine"))
+        d = _american(pick("draw") or (o.get("drawOdds") or {}).get("moneyLine"))
+        if not (h and a and d):
+            continue
+        inv = [1 / h, 1 / d, 1 / a]
+        tot = sum(inv)
+        out = {"home": inv[0] / tot, "draw": inv[1] / tot, "away": inv[2] / tot, "margin": tot - 1,
+               "provider": (o.get("provider") or {}).get("name", "")}
+        line = o.get("overUnder")
+        ov = ((o.get("total") or {}).get("over") or {}).get("close", {}).get("odds")
+        un = ((o.get("total") or {}).get("under") or {}).get("close", {}).get("odds")
+        ov, un = _american(ov), _american(un)
+        if line and ov and un:
+            out.update(total=float(line), over=(1 / ov) / (1 / ov + 1 / un))
+        return out
+    return None
+
+
 _cache: dict = {}   # (league, day) -> (fetched_at, matches)
+
+
+def scoreboard_month(league: str, year: int, month: int, cache_dir=None, refresh: bool = False) -> list[FeedMatch]:
+    """A whole month in one request. Finished months are cached on disk forever."""
+    from pathlib import Path
+    raw = None
+    path = Path(cache_dir) / ESPN_CODES[league] / f"{year}{month:02d}.json" if cache_dir else None
+    if path and path.exists() and not refresh:
+        raw = json.loads(path.read_text())
+    if raw is None:
+        raw = _get(ESPN.format(code=ESPN_CODES[league]) + f"?dates={year}{month:02d}", timeout=40)
+        if path:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(json.dumps(raw))
+    return [m for m in (parse_event(ev, league) for ev in raw.get("events", []) or []) if m]
 
 
 def scoreboard_day(league: str, day: date, max_age: float = 0) -> list[FeedMatch]:

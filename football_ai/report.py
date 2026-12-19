@@ -169,9 +169,9 @@ def render(pred: dict, live: bool = False) -> str:
         ctx = pred.get("context", {})
         h2h = "".join(f"<tr><td>{e(x)}</td></tr>" for x in ctx.get("h2h", [])) or "<tr><td class='sub'>No recent meetings in data</td></tr>"
         comp = pred["components"]
-        model = ("Cross-league estimate (each team vs its league average)" if comp["cross_league"] else
-                 f"Dixon-Coles {comp['dc'][0]:.2f}–{comp['dc'][1]:.2f} · Elo {comp['elo'][0]:.2f}–{comp['elo'][1]:.2f} · "
-                 f"trust in Dixon-Coles {comp['w_dc']:.0%} · rho {comp['rho']:+.3f}")
+        from .brain import EXPERT_NAMES
+        model = (" · ".join(f"{EXPERT_NAMES[k]} {l:.2f}–{m:.2f} ({comp['weights'][k]:.0%})"
+                            for k, (l, m) in comp["experts"].items()) + f" · rho {comp['rho']:+.3f}")
         elo = ctx.get("elo")
         elo_html = f"<div class='sub'>Elo {elo['home']:.0f} vs {elo['away']:.0f}</div>" if elo else ""
         extra = (f"<div class='card c6'><h2>HT / FT</h2>{_rows([(k, v) for k, v in htft])}</div>"
@@ -203,6 +203,6 @@ Incident rates start from league priors and learn from logged matches.</div></di
 <div class="card c6"><h2>Asian handicap ({e(home)})</h2>{_rows(ah_rows)}</div>
 {extra}
 </div>
-<p class="note">For education. Probabilities come from a statistical model of goals (Dixon-Coles + Elo ensemble, in-play
+<p class="note">For education. Probabilities come from a statistical model of goals (Dixon-Coles + Elo experts per league and across Europe, plus the betting market, in-play
 Markov chain). Football is noisy: a well-calibrated 60% pick still loses 4 times in 10. Fair odds = 1 / probability, no margin.</p>
 </div></div><div class="tip"></div><script>{JS}</script></body></html>"""

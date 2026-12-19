@@ -34,6 +34,7 @@ jobs:
           path: |
             data/brain.json
             data/feed_results.csv
+            data/world_results.csv
             data/raw
           key: brain-${{ github.run_id }}
           restore-keys: brain-
@@ -50,6 +51,7 @@ jobs:
           path: |
             data/brain.json
             data/feed_results.csv
+            data/world_results.csv
             data/raw
           key: brain-${{ github.run_id }}
 

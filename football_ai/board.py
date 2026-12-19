@@ -11,7 +11,8 @@ from . import live as lv
 from .data import LEAGUES
 
 E = html.escape
-LEAGUE_SHORT = {"en.1": "Premier League", "de.1": "Bundesliga", "es.1": "La Liga", "it.1": "Serie A", "fr.1": "Ligue 1"}
+LEAGUE_SHORT = {"en.1": "Premier League", "de.1": "Bundesliga", "es.1": "La Liga", "it.1": "Serie A", "fr.1": "Ligue 1",
+                "ucl": "Champions League", "uel": "Europa League", "uecl": "Conference League"}
 
 
 def _logged(brain, home, away):
@@ -23,16 +24,17 @@ def _logged(brain, home, away):
 
 def build(brain, matches, log_predictions: bool = True) -> dict:
     """Turn feed matches into board entries with predictions. Logs pre-match forecasts for grading."""
+    from .world import canon
     live, upcoming, finished, problems = [], [], [], []
+    known = set(brain.all_teams())
     for m in matches:
-        try:
-            home, away = brain.resolve_feed(m.home), brain.resolve_feed(m.away)
-        except KeyError:
-            problems.append(f"{m.home} v {m.away}: team not in model data")
+        home, away = canon(brain, m, "home", m.league), canon(brain, m, "away", m.league)
+        if home not in known or away not in known:
+            problems.append(f"{m.home} v {m.away}: no match data for this team yet")
             continue
         base = {"id": m.id, "league": m.league, "league_name": LEAGUE_SHORT.get(m.league, m.league),
                 "kickoff": m.kickoff.isoformat(), "home": home, "away": away, "status": m.status,
-                "feed_home": m.home, "feed_away": m.away}
+                "feed_home": m.home, "feed_away": m.away, "market": _market(m.odds)}
         try:
             if m.state == "in":
                 st = lv.LiveState(minute=m.minute, home_goals=m.home_goals, away_goals=m.away_goals,
@@ -41,7 +43,7 @@ def build(brain, matches, log_predictions: bool = True) -> dict:
                                   home_sot=_i(m.stats["home"].get("sot")), away_sot=_i(m.stats["away"].get("sot")))
                 if "half" in m.status.lower() and "time" in m.status.lower():
                     st.minute = 45
-                p = brain.live(home, away, st)
+                p = brain.live(home, away, st, m.neutral)
                 pre = _logged(brain, home, away)
                 live.append({**base, "minute": st.minute, "score": [m.home_goals, m.away_goals],
                              "result": p["result"], "top_scores": p["exact_scores"][:4],
@@ -51,9 +53,9 @@ def build(brain, matches, log_predictions: bool = True) -> dict:
                              "pre_result": pre["p"] if pre else None, "stats": m.stats,
                              "incidents": [vars(i) for i in m.incidents], "_pred": p, "_live": True})
             elif m.state == "pre":
-                p = brain.predict(home, away)
+                p = brain.predict(home, away, m.neutral, odds=m.odds)
                 if log_predictions:
-                    snap = brain._snapshot(home, away, m.league, m.kickoff.date())
+                    snap = brain._snapshot(home, away, m.league, m.kickoff.date(), odds=m.odds, neutral=m.neutral)
                     if snap and snap["id"] not in {x["id"] for x in brain.state.predictions}:
                         brain.state.predictions.append(snap)
                 upcoming.append({**base, "result": p["result"], "xg": p["expected_goals"],
@@ -61,7 +63,8 @@ def build(brain, matches, log_predictions: bool = True) -> dict:
                                  "btts": p["btts"]["yes"], "first_goal": p["first_goal"],
                                  "confidence": p["confidence"]["label"], "form": p["context"]["form"],
                                  "var": p["incidents"]["var"]["any_overturn"],
-                                 "penalty": p["incidents"]["penalty"]["any"], "_pred": p, "_live": False})
+                                 "penalty": p["incidents"]["penalty"]["any"],
+                                 "trust": p["components"]["weights"], "_pred": p, "_live": False})
             elif m.state == "post":
                 pre = _logged(brain, home, away)
                 hg, ag = m.home_goals, m.away_goals
@@ -82,15 +85,24 @@ def build(brain, matches, log_predictions: bool = True) -> dict:
             "track": track_record(brain)}
 
 
+def _market(odds):
+    return {k: odds[k] for k in ("home", "draw", "away")} if odds and all(odds.get(k) for k in ("home", "draw", "away")) else None
+
+
 def _i(v):
     return None if v is None else int(v)
 
 
 def track_record(brain) -> dict:
+    from .brain import EUROPE, EXPERT_NAMES, rps
     st = brain.state
     graded = [p for p in st.predictions if p.get("graded")]
+    trust = st.weights(("dc", "elo", "gdc", "gelo", "market"))
+    top = max(trust, key=trust.get)
     out = {"graded": len(graded), "pending": sum(1 for p in st.predictions if not p.get("graded")),
-           "weight_dc": st.weight_dc(), "rho_offset": st.rho_offset,
+           "trust": trust, "top_expert": EXPERT_NAMES[top], "top_trust": trust[top],
+           "trust_eur": st.weights(("gdc", "gelo", "market"), "eur"),
+           "brain_version": st.brain_version, "rho_offset": st.rho_offset,
            "incident_evidence": st.events.get("penalty", {}).get("n", 0),
            "journal": st.journal[-4:], "backtest": {k: st.backtest.get(k) for k in ("blend", "base")},
            "calibration": st.backtest.get("calibration", [])}
@@ -98,6 +110,17 @@ def track_record(brain) -> dict:
         out.update(accuracy=float(np.mean([p["correct"] for p in graded])),
                    rps=float(np.mean([p["rps"] for p in graded])),
                    exact=float(np.mean([p["exact_hit"] for p in graded])))
+        eur = [p for p in graded if p.get("league") in EUROPE]
+        if eur:
+            out.update(eur_n=len(eur), eur_accuracy=float(np.mean([p["correct"] for p in eur])))
+    # Model vs bookmakers on the same matches: the honest test of "can it beat the market?"
+    vs = [p for p in graded if p.get("market") and p.get("p_model")]
+    if vs:
+        acc = lambda key: float(np.mean([max(p[key], key=p[key].get) == p["outcome"] for p in vs]))
+        out["vs_market"] = {"n": len(vs), "model_rps": float(np.mean([rps(p["p_model"], p["outcome"]) for p in vs])),
+                            "market_rps": float(np.mean([rps(p["market"], p["outcome"]) for p in vs])),
+                            "blend_rps": float(np.mean([p["rps"] for p in vs])),
+                            "model_acc": acc("p_model"), "market_acc": acc("market"), "blend_acc": acc("p")}
     return out
 
 
@@ -274,13 +297,21 @@ def _upcoming(rows, links):
             top = m["top_scores"][0]
             out.append(f"""<a class="row" href="{links[m['id']]}" data-league="{m['league']}">
 <span data-utc="{m['kickoff']}" class="sub">{m['kickoff'][11:16]}</span>
-<span class="teams"><div>{E(m['home'])}</div><div>{E(m['away'])}</div><small>{E(m['league_name'])} · likely {top[0]} ({pct(top[1])})</small></span>
+<span class="teams"><div>{E(m['home'])}</div><div>{E(m['away'])}</div><small>{E(m['league_name'])} · likely {top[0]} ({pct(top[1])}){_mkt(m)}</small></span>
 <span>{_bar3(m['result'], m['home'], m['away'])}</span>
 <span class="n">{m['xg']['home']:.2f}<small>{m['xg']['away']:.2f}</small></span>
 <span class="n opt">{pct(m['over25'])}</span><span class="n opt">{pct(m['btts'])}</span><span class="sub">›</span></a>""")
         out.append("</div>")
     out.append("</div>")
     return "".join(out)
+
+
+def _mkt(m):
+    mk_ = m.get("market")
+    if not mk_:
+        return ""
+    return (f"<br><span data-tip='Bookmaker closing odds, margin removed'>market {pct(mk_['home'])} / "
+            f"{pct(mk_['draw'])} / {pct(mk_['away'])}</span>")
 
 
 def _finished(rows):
@@ -328,6 +359,33 @@ def _calibration_svg(cal):
                       for c in cal) + "</table>")
 
 
+def _trust(t):
+    from .brain import EXPERT_NAMES
+    def bars(w, title):
+        return (f"<div class='card'><div class='lg' style='margin-bottom:8px'>{title}</div>" + "".join(
+            f"<div class='stat' style='grid-template-columns:150px 1fr 44px'><span>{E(EXPERT_NAMES[k])}</span>"
+            f"<div class='half'><i style='width:{100 * v:.0f}%;background:var(--home)'></i></div>"
+            f"<span style='text-align:right'>{pct(v)}</span></div>" for k, v in sorted(w.items(), key=lambda kv: -kv[1]))
+            + "</div>")
+    return ("<div class='two'>" + bars(t["trust"], "Who the brain trusts · league games")
+            + bars(t["trust_eur"], "Who the brain trusts · European nights") + "</div>")
+
+
+def _vs_market(t):
+    v = t.get("vs_market")
+    if not v:
+        return ("<div class='card' style='margin-top:14px'><div class='lg'>Brain vs bookmakers</div><div class='sub' "
+                "style='margin-top:6px'>Builds up as matches with odds get graded: same matches, same moment, "
+                "lower RPS wins.</div></div>")
+    win = v["model_rps"] < v["market_rps"]
+    return (f"<div class='card' style='margin-top:14px'><div class='lg' style='margin-bottom:8px'>Brain vs bookmakers · "
+            f"{v['n']} graded matches with odds</div><div class='kv' style='margin-top:0'>"
+            f"<div><small>Pure model</small><b>RPS {v['model_rps']:.4f}</b><small>{pct(v['model_acc'], 1)} right</small></div>"
+            f"<div><small>Bookmakers</small><b>RPS {v['market_rps']:.4f}</b><small>{pct(v['market_acc'], 1)} right</small></div>"
+            f"<div><small>Brain (model + market)</small><b>RPS {v['blend_rps']:.4f}</b><small>{pct(v['blend_acc'], 1)} right</small></div>"
+            f"</div><div class='sub' style='margin-top:8px'>{'The model is ahead of the market so far. Small samples lie: give it a season.' if win else 'The market is still ahead, as it is for almost every model. Lower RPS = better.'}</div></div>")
+
+
 def _track(t):
     bt = (t.get("backtest") or {}).get("blend") or {}
     base = (t.get("backtest") or {}).get("base") or {}
@@ -338,8 +396,9 @@ def _track(t):
             f"<span class='sub'>exact score {pct(t.get('exact', 0), 1) if 'exact' in t else '—'}</span></div>"
             f"<div class='kpi'><small class='sub'>Backtest accuracy</small><b>{pct(bt.get('accuracy', 0), 1) if bt else '—'}</b>"
             f"<span class='sub'>baseline {pct(base.get('accuracy', 0), 1) if base else '—'} · {bt.get('n', 0)} matches</span></div>"
-            f"<div class='kpi'><small class='sub'>Brain settings</small><b>{pct(t['weight_dc'])}</b>"
-            f"<span class='sub'>trust in Dixon-Coles · draw corr {t['rho_offset']:+.3f}</span></div></div>")
+            f"<div class='kpi'><small class='sub'>Brain v{t.get('brain_version', 1)} · most trusted expert</small>"
+            f"<b>{pct(t['top_trust'])}</b><span class='sub'>{E(t['top_expert'])} · draw corr {t['rho_offset']:+.3f}</span></div></div>")
+    kpis += _vs_market(t) + _trust(t)
     journal = "".join(f"<li>{E(j)}</li>" for j in t.get("journal", []))
     return (kpis + "<div class='two'><div class='card'><div class='lg' style='margin-bottom:8px'>Is it honest? Calibration</div>"
             + _calibration_svg(t.get("calibration")) + "</div><div class='card'><div class='lg' style='margin-bottom:8px'>"
@@ -372,6 +431,7 @@ def render(board: dict, links: dict, refresh: int = 0, leagues=None) -> str:
 <h2>Results · was the brain right?</h2>{_finished(board['finished'])}
 <h2>Track record</h2>{_track(board['track'])}
 {problems}
-<p class="note">Educational model: Dixon-Coles + Elo ensemble, in-play Markov chain, live data from ESPN's public scoreboard.
+<p class="note">Educational model: five experts (Dixon-Coles and Elo per league and across Europe, plus the betting market)
+weighted by how well each has predicted lately; in-play Markov chain; live data from ESPN's public scoreboard.
 Probabilities, not promises. Click any match for its full dashboard (exact-score grid, scorers, VAR, cards, corners, HT/FT, handicaps).</p>
 </div></div><div class="tip"></div><script>{JS.replace('__REFRESH__', str(int(refresh)))}</script></body></html>"""

@@ -11,7 +11,7 @@ import numpy as np
 
 from . import live as lv
 from . import report
-from .brain import Brain
+from .brain import EXPERT_NAMES, Brain
 from .data import LEAGUES
 
 W = 22
@@ -89,9 +89,9 @@ def show(pred: dict, live: bool = False, top: int = 8):
               + (f", model backtest accuracy {100 * c['model_backtest_accuracy']:.0f}%"
                  if c.get("model_backtest_accuracy") else ""))
         comp = pred["components"]
-        if not comp["cross_league"]:
-            print(f"    experts: Dixon-Coles {comp['dc'][0]:.2f}-{comp['dc'][1]:.2f} | Elo {comp['elo'][0]:.2f}-"
-                  f"{comp['elo'][1]:.2f} | trust DC {100 * comp['w_dc']:.0f}%")
+        print("    experts (xG · trust): " + " | ".join(
+            f"{EXPERT_NAMES[k]} {l:.2f}-{m:.2f} · {100 * comp['weights'][k]:.0f}%"
+            for k, (l, m) in comp["experts"].items()))
         if pred["context"]["h2h"]:
             print("    recent H2H: " + " · ".join(pred["context"]["h2h"][-3:]))
     print()
@@ -200,7 +200,10 @@ def cmd_status(brain: Brain):
     st = brain.state
     print("🧠 BRAIN STATUS")
     print(f"  hyperparameters: {st.hyper}")
-    print(f"  trust in Dixon-Coles vs Elo: {100*st.weight_dc():.0f}% / {100*(1-st.weight_dc()):.0f}%")
+    print(f"  brain version: v{st.brain_version}")
+    for scope, title in (("dom", "league games"), ("eur", "European nights")):
+        w = st.weights(("dc", "elo", "gdc", "gelo") if scope == "dom" else ("gdc", "gelo"), scope)
+        print(f"  trust on {title}: " + ", ".join(f"{EXPERT_NAMES[k]} {100*v:.0f}%" for k, v in w.items()))
     print(f"  draw calibration offset: {st.rho_offset:+.3f}")
     graded = [p for p in st.predictions if p["graded"]]
     pending = [p for p in st.predictions if not p["graded"]]
@@ -212,10 +215,10 @@ def cmd_status(brain: Brain):
     bt = st.backtest
     if bt:
         print(f"  last backtest ({', '.join(bt.get('test_seasons', []))}):")
-        for k in ("base", "elo", "dc", "blend"):
+        for k in ("base", "dc", "elo", "gdc", "gelo", "blend"):
             if k in bt and bt[k].get("n"):
                 m = bt[k]
-                print(f"    {k:<6} n={m['n']:<5} accuracy {100*m['accuracy']:.1f}%  RPS {m['rps']:.4f}  "
+                print(f"    {LABELS[k]:<28} n={m['n']:<5} accuracy {100*m['accuracy']:.1f}%  RPS {m['rps']:.4f}  "
                       f"logloss {m['logloss']:.4f}")
     for j in st.journal[-5:]:
         print("  · " + j)
@@ -257,6 +260,12 @@ def cmd_sync(brain: Brain, args):
     print(f"   stored {total['results']} results, learned incidents from {total['incident_matches_learned']} matches")
     if total["unknown_teams"]:
         print("   ! unmatched team names: " + ", ".join(sorted(total["unknown_teams"])))
+    if not args.no_world:
+        from . import world
+        try:
+            world.sync_world(brain)
+        except Exception as exc:   # the cups feed being down must not stop the league update
+            print(f"  ! world sync failed: {exc}")
     brain.learn(refresh=False)
     cmd_status(brain)
 
@@ -281,6 +290,29 @@ def print_board(b: dict):
               + (f"  model: {m['pick']} {100*m['pre_result'][m['pick']]:.0f}%, likely {m['top_score']}" if "pick" in m else ""))
     for p in b["problems"]:
         print("  ! " + p)
+
+
+LABELS = {"base": "baseline (frequencies)", "dc": "Dixon-Coles (league)", "elo": "Elo (league)",
+          "gdc": "Dixon-Coles (global)", "gelo": "Elo (global)", "blend_local": "blend: league experts (v1)",
+          "blend": "blend: all experts (v2)"}
+
+
+def print_backtest(r: dict):
+    print(f"Walk-forward backtest on {r['test_seasons']} (blend weights cross-fitted, out of sample)")
+    for kind, title in (("dom", "DOMESTIC LEAGUES"), ("eur", "EUROPEAN CUPS (UCL / UEL / UECL)")):
+        d = r.get(kind)
+        if not d:
+            continue
+        print(f"\n {title}")
+        for k in ("base", "dc", "elo", "gdc", "gelo", "blend_local", "blend"):
+            m = d.get(k)
+            if m and m.get("n"):
+                ex = f"  exact {100*m['exact_score_hit']:.1f}%" if m.get("exact_score_hit") is not None else ""
+                print(f"  {LABELS[k]:<28} n={m['n']:<5} acc {100*m['accuracy']:5.1f}%  RPS {m['rps']:.4f}  "
+                      f"logloss {m['logloss']:.4f}{ex}")
+        w = d.get("blend_weights")
+        if w:
+            print("  weights: " + ", ".join(f"{LABELS[k]} {100*v:.0f}%" for k, v in w.items()))
 
 
 def main(argv=None):
@@ -311,6 +343,8 @@ def main(argv=None):
             p.add_argument("--seed", type=int); p.add_argument("--delay", type=float, default=0)
 
     p = sub.add_parser("backtest"); p.add_argument("--seasons", type=int, default=1)
+    p.add_argument("--seed", type=int, metavar="VERSION",
+                   help="save this backtest's blend weights as the starting trust for brain VERSION")
     p = sub.add_parser("replay", help="watch the agent learn: relive past weeks as if they were the future")
     p.add_argument("--start", default="2025-08-15"); p.add_argument("--weeks", type=int, default=12)
     p = sub.add_parser("tune"); p.add_argument("--quick", action="store_true")
@@ -321,10 +355,11 @@ def main(argv=None):
               "red_card", "yellow_cards", "corners"):
         p.add_argument(f"--{k.replace('_', '-')}", type=float, dest=k)
     p = sub.add_parser("teams"); p.add_argument("--league")
-    BOARD = "en.1,de.1,es.1"
-    p = sub.add_parser("sync", help="pull recent results from the live feed (fills the open-data lag) and learn")
+    BOARD = "en.1,de.1,es.1,ucl"
+    p = sub.add_parser("sync", help="pull recent results from the live feed (top 5 + cups + extra leagues) and learn")
     p.add_argument("--since", help="YYYY-MM-DD (default: day after the last known result)")
-    p.add_argument("--only", default=BOARD)
+    p.add_argument("--only", default="en.1,de.1,es.1,it.1,fr.1", help="top-5 leagues to gap-fill")
+    p.add_argument("--no-world", action="store_true", help="skip European cups and the extra leagues")
     p = sub.add_parser("board", help="live + upcoming + results board (terminal + static HTML)")
     p.add_argument("--only", default=BOARD); p.add_argument("--out", default="dashboards/board")
     p.add_argument("--days", type=int, default=7)
@@ -406,14 +441,13 @@ def main(argv=None):
             print(f"  TOTAL {n} matches: accuracy {100*acc:.1f}%, RPS {r_:.4f}")
     elif args.cmd == "backtest":
         r = brain.backtest(seasons=args.seasons)
-        brain.state.backtest = r; brain.state.save(brain.state_path)
-        print(f"Walk-forward backtest on {r['test_seasons']} (best blend weight DC={r['best_blend_weight_dc']:.1f})")
-        for k in ("base", "elo", "dc", "blend"):
-            m = r[k]
-            if m.get("n"):
-                extra = f"  exact-score hit {100*m['exact_score_hit']:.1f}%" if m.get("exact_score_hit") is not None else ""
-                print(f"  {k:<6} n={m['n']:<5} accuracy {100*m['accuracy']:.1f}%  RPS {m['rps']:.4f}  "
-                      f"logloss {m['logloss']:.4f}  brier {m['brier']:.4f}{extra}")
+        brain.state.backtest = r
+        if args.seed:
+            brain.write_seed(r, args.seed)
+            brain.seed_hedge(r["weights"]); brain.seed_hedge(r.get("weights_eur", {}), "eur")
+            print(f"🌱 Hedge seeded from this backtest as brain v{args.seed}")
+        brain.state.save(brain.state_path)
+        print_backtest(r)
     elif args.cmd == "tune":
         print("🔧 Tuning by walk-forward backtest (this takes a minute)...")
         r = brain.tune(quick=args.quick)
