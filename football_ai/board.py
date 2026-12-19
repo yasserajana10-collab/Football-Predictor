@@ -66,8 +66,7 @@ def build(brain, matches, log_predictions: bool = True) -> dict:
                 p = brain.predict(home, away, m.neutral, odds=m.odds, date=m.kickoff)
                 if log_predictions:
                     snap = brain._snapshot(home, away, m.league, m.kickoff.date(), odds=m.odds, neutral=m.neutral)
-                    if snap and snap["id"] not in {x["id"] for x in brain.state.predictions}:
-                        brain.state.predictions.append(snap)
+                    brain.log_prediction(snap)
                 upcoming.append({**base, "result": p["result"], "xg": p["expected_goals"],
                                  "top_scores": p["exact_scores"][:3], "pick_score": p["pick_score"], "over25": p["over_under"]["2.5"]["over"],
                                  "btts": p["btts"]["yes"], "first_goal": p["first_goal"],
@@ -108,7 +107,7 @@ def _i(v):
 def track_record(brain) -> dict:
     from .brain import EUROPE, EUROPE_EXPERTS, EXPERT_NAMES, MODEL_EXPERTS, rps
     st = brain.state
-    graded = [p for p in st.predictions if p.get("graded")]
+    graded = [p for p in st.predictions if p.get("graded") and not p.get("duplicate")]
     trust = st.weights(MODEL_EXPERTS)
     top = max(trust, key=trust.get)
     out = {"graded": len(graded), "pending": sum(1 for p in st.predictions if not p.get("graded")),

@@ -178,3 +178,14 @@ def test_bold_call_only_against_the_table():
         assert b.bold_call("A", "B", {"home": 0.3, "draw": 0.4, "away": 0.3}) is None     # draw pick
     finally:
         ts.team_summary = orig
+
+
+def test_same_match_logged_once_and_graded_once():
+    from football_ai.brain import Brain, BrainState
+    b = Brain.__new__(Brain)
+    b.state = BrainState()
+    snap = lambda d: {"id": f"{d}|A|B", "date": d, "home": "A", "away": "B", "league": "es.1", "graded": False}
+    assert b.log_prediction(snap("2026-12-19"))
+    assert not b.log_prediction(snap("2026-12-20"))     # same match, the other source's date
+    assert b.log_prediction(snap("2027-04-02"))          # the return fixture months later is a new match
+    assert len(b.state.predictions) == 2

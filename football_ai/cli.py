@@ -205,7 +205,7 @@ def cmd_status(brain: Brain):
         w = st.weights(MODEL_EXPERTS if scope == "dom" else EUROPE_EXPERTS, scope)
         print(f"  trust on {title}: " + ", ".join(f"{EXPERT_NAMES[k]} {100*v:.0f}%" for k, v in w.items()))
     print(f"  draw calibration offset: league {st.rho_offset:+.3f}, Europe {st.rho_offset_eur:+.3f}")
-    graded = [p for p in st.predictions if p["graded"]]
+    graded = [p for p in st.predictions if p["graded"] and not p.get("duplicate")]
     pending = [p for p in st.predictions if not p["graded"]]
     print(f"  predictions logged: {len(st.predictions)} (graded {len(graded)}, pending {len(pending)})")
     if graded:

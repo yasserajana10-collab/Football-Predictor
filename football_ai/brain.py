@@ -560,8 +560,20 @@ class Brain:
                    if r.league not in EUROPE}
         season = self.matches.season.max()
         newly = []
+        done = []
+        for q in st.predictions:    # clean up pairs graded twice before this check existed
+            if q["graded"] and not q.get("duplicate"):
+                k = (q["home"], q["away"], pd.Timestamp(q["date"]))
+                if any(k[:2] == d[:2] and abs((k[2] - d[2]).days) <= 3 for d in done):
+                    q["duplicate"] = True
+                else:
+                    done.append(k)
         for p in st.predictions:
             if p["graded"]:
+                continue
+            day = pd.Timestamp(p["date"])
+            if any((h_, a_) == (p["home"], p["away"]) and abs((d_ - day).days) <= 3 for h_, a_, d_ in done):
+                p.update(graded=True, duplicate=True)   # same match logged twice: never count it twice
                 continue
             score = res_idx.get((p["date"], p["home"], p["away"]))
             if score is None and p.get("league") not in EUROPE:
@@ -570,6 +582,7 @@ class Brain:
                 continue
             hg, ag = score
             o = outcome_of(hg, ag)
+            done.append((p["home"], p["away"], day))
             p.update(graded=True, result=f"{hg}-{ag}", outcome=o,
                      rps=rps(p["p"], o), logloss=logloss(p["p"], o), brier=brier(p["p"], o),
                      correct=max(p["p"], key=p["p"].get) == o, exact_hit=p["top_score"] == f"{hg}-{ag}",
@@ -600,15 +613,25 @@ class Brain:
                               + f"; draw correction {st.rho_offset:+.3f}")
         return newly
 
+    def log_prediction(self, snap: dict | None) -> bool:
+        """Log a pre-match prediction once per match. Sources can disagree on the date by a day
+        (time zones, late kick-offs), so the same pairing within 3 days counts as the same match."""
+        if not snap:
+            return False
+        day = pd.Timestamp(snap["date"])
+        for p in self.state.predictions:
+            if (p["home"], p["away"]) == (snap["home"], snap["away"]) and abs((pd.Timestamp(p["date"]) - day).days) <= 3:
+                return False
+        self.state.predictions.append(snap)
+        return True
+
     def log_upcoming(self, per_league: int = 10) -> list[dict]:
-        known = {p["id"] for p in self.state.predictions}
         added = []
         for lg in self.leagues:
             fx = sorted([f for f in self.fixtures if f.league == lg], key=lambda f: f.date)[:per_league]
             for f in fx:
                 snap = self._snapshot(f.home, f.away, lg, f.date)
-                if snap and snap["id"] not in known:
-                    self.state.predictions.append(snap)
+                if self.log_prediction(snap):
                     added.append(snap)
         return added
 
