@@ -233,7 +233,7 @@ def render(brain, leagues: list[str], refresh: int = 0) -> str:
 <style>{bd.CSS}{CSS}</style></head><body><div class="viz-root"><div class="wrap">
 <div class="top"><div><div class="brand">Match Brain <span>· team stats</span></div>
 <div class="meta">How every team is really doing: results, chances created and allowed, form and luck</div></div>
-<div class="nav"><a href="index.html">Live board</a><a class="on" href="teams.html">Team stats</a>
+<div class="nav"><a href="index.html">Live board</a><a class="on" href="teams.html">Team stats</a>{bd.ANALYST_LINK}
 <button class="chip" id="theme">Light / dark</button></div></div>
 <div class="chips" style="margin-bottom:6px">{chips}</div>
 {sections}

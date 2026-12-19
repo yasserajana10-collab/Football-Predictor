@@ -199,7 +199,9 @@ document.body.insertAdjacentHTML('beforeend',`<button id="mba-fab" aria-label="A
 $('#mba-fab').onclick=()=>agentOpen(true);$('#mba-x').onclick=()=>agentOpen(false);
 $('#mba-f').onsubmit=e=>{e.preventDefault();agentAsk($('#mba-q').value);};
 agentStatus();agentSay(`Yo 👋 I'm watching <b>${MBA.esc(AD.home)} v ${MBA.esc(AD.away)}</b> live. Ask me anything about this game: `+
- `win chances, next goal, comebacks, scores, "what if" scenarios.`,'bot');agentChips(MBA.chips(AD,AS));
+ `win chances, next goal, comebacks, scores, "what if" scenarios. I answer instantly from the maths.`+
+ (AD.analyst?` For a researched, thought-through take (team news, lineups, reasoning), ask the `+
+ `<a href="${MBA.esc(AD.analyst)}" target="_blank" rel="noopener">🧠 Claude analyst ↗</a>.`:''),'bot');agentChips(MBA.chips(AD,AS));
 if(location.hash==='#ask')agentOpen(true);
 agentPoll();setInterval(()=>{if(!document.hidden)agentPoll();},30000);
 """
@@ -217,7 +219,7 @@ AGENT_CSS = """
 #mba-log{flex:1;overflow-y:auto;padding:12px;display:flex;flex-direction:column;gap:8px}
 .mba-msg{max-width:88%;padding:9px 12px;border-radius:14px;background:#22262d}
 .mba-msg.me{align-self:flex-end;background:#1f6feb;color:#fff}
-.mba-msg.typing{color:#9aa3ad}
+.mba-msg.typing{color:#9aa3ad}.mba-msg a{color:#7cb4ff}
 #mba-chips{display:flex;gap:6px;overflow-x:auto;padding:0 12px 8px}
 #mba-chips button{flex:none;border:1px solid #2b2f36;background:#1b1e23;color:#cfd5dc;border-radius:999px;padding:6px 10px;font:13px system-ui;cursor:pointer}
 #mba-f{display:flex;gap:8px;padding:10px 12px;border-top:1px solid #2b2f36}
@@ -234,7 +236,8 @@ def agent_data(m: dict) -> dict:
     rates = p.get("pre_match") or {"lam": p["expected_goals"]["home"], "mu": p["expected_goals"]["away"]}
     pre = m.get("pre_result") or p.get("result")
     inc = p.get("incidents") or {}
-    d = {"id": m["id"], "src": src, "home": m["home"], "away": m["away"], "kickoff": m["kickoff"],
+    from .board import ANALYST_URL
+    d = {"id": m["id"], "src": src, "analyst": ANALYST_URL, "home": m["home"], "away": m["away"], "kickoff": m["kickoff"],
          "lam": round(float(rates["lam"]), 4), "mu": round(float(rates["mu"]), 4),
          "pre": {k: round(float(v), 4) for k, v in (pre or {"home": 1 / 3, "draw": 1 / 3, "away": 1 / 3}).items()},
          "pick": max(pre, key=pre.get) if pre else None, "score": m.get("pre_score"),

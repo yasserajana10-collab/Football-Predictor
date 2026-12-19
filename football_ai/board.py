@@ -22,6 +22,14 @@ def _logged(brain, home, away):
     return None
 
 
+# The Claude analyst page (analyst/): Claude researches the game and reasons out a prediction. It lives on
+# claude.ai, so only people the owner shares it with can open it.
+ANALYST_URL = "https://claude.ai/artifact/HfUiFN8bV1ZdL4KmAkiYwL"
+ANALYST_LINK = (f'<a href="{ANALYST_URL}" target="_blank" rel="noopener" '
+                'title="Claude researches the live game and team news, then reasons out a prediction (opens claude.ai)">'
+                '🧠 Claude analyst ↗</a>')
+
+
 def build(brain, matches, log_predictions: bool = True) -> dict:
     """Turn feed matches into board entries with predictions. Logs pre-match forecasts for grading."""
     from .world import canon
@@ -153,7 +161,7 @@ CSS = """
 .chips{display:flex;gap:6px;flex-wrap:wrap}
 .chip{border:1px solid var(--line);background:var(--surface-1);color:var(--text-primary);border-radius:99px;
  padding:6px 12px;font:inherit;font-size:12px;cursor:pointer}
-.nav{display:flex;gap:6px}.nav a{padding:6px 12px;border-radius:99px;border:1px solid var(--line);font-size:12px}
+.nav{display:flex;flex-wrap:wrap;gap:6px}.nav a{padding:6px 12px;border-radius:99px;border:1px solid var(--line);font-size:12px}
 .nav a.on{background:var(--home);border-color:var(--home);color:#fff}
 .chip.on{background:var(--text-primary);color:var(--surface-0);border-color:var(--text-primary)}
 .meta{color:var(--text-secondary);font-size:12px}
@@ -162,7 +170,7 @@ h2{font-size:12px;letter-spacing:.14em;text-transform:uppercase;color:var(--text
 .pulse{width:9px;height:9px;border-radius:50%;background:var(--live);box-shadow:0 0 0 0 rgba(220,60,61,.6);
  animation:p 1.6s infinite}@keyframes p{70%{box-shadow:0 0 0 8px rgba(220,60,61,0)}100%{box-shadow:0 0 0 0 rgba(220,60,61,0)}}
 @media (prefers-reduced-motion:reduce){.pulse{animation:none}}
-.livegrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(380px,1fr));gap:14px}
+.livegrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(380px,100%),1fr));gap:14px}
 .card{background:var(--surface-1);border:1px solid var(--line);border-radius:16px;padding:16px 18px;display:block}
 .ask{margin-top:12px;color:#1f6feb;font-weight:600;font-size:14px}.card.done{opacity:.85}.bold{color:#e8590c}.card.done .js-min{color:var(--text-secondary)}
 .card:hover{border-color:var(--text-secondary)}
@@ -203,6 +211,7 @@ h2{font-size:12px;letter-spacing:.14em;text-transform:uppercase;color:var(--text
 .kpi b{display:block;font-size:30px;font-weight:780;letter-spacing:-.02em;font-variant-numeric:tabular-nums}
 .two{display:grid;grid-template-columns:1.1fr 1fr;gap:14px;margin-top:14px}
 @media (max-width:900px){.row{grid-template-columns:52px 1fr 1fr;}.row .opt{display:none}.kpis,.two{grid-template-columns:1fr 1fr}}
+@media (max-width:600px){.two{grid-template-columns:minmax(0,1fr)}.kpis{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}}
 .empty{padding:22px;color:var(--text-secondary);text-align:center}
 .tip{position:fixed;pointer-events:none;background:var(--text-primary);color:var(--surface-1);padding:6px 9px;
  border-radius:6px;font-size:12px;opacity:0;z-index:9}
@@ -385,7 +394,7 @@ def _trust(t):
     from .brain import EXPERT_NAMES
     def bars(w, title):
         return (f"<div class='card'><div class='lg' style='margin-bottom:8px'>{title}</div>" + "".join(
-            f"<div class='stat' style='grid-template-columns:150px 1fr 44px'><span>{E(EXPERT_NAMES[k])}</span>"
+            f"<div class='stat' style='grid-template-columns:minmax(0,150px) minmax(0,1fr) 44px'><span>{E(EXPERT_NAMES[k])}</span>"
             f"<div class='half'><i style='width:{100 * v:.0f}%;background:var(--home)'></i></div>"
             f"<span style='text-align:right'>{pct(v)}</span></div>" for k, v in sorted(w.items(), key=lambda kv: -kv[1]))
             + "</div>")
@@ -490,7 +499,7 @@ def render(board: dict, links: dict, refresh: int = 0, leagues=None) -> str:
 <div class="top"><div><div class="brand">Match Brain <span>· live board</span></div>
 <div class="meta">Brain updated <span data-utc="{gen}">{gen[11:16]} UTC</span>{refresh_txt} ·
 <span style="color:var(--live)">●</span> <span id="livestamp">live scores update every 30 s</span></div></div>
-<div class="chips"><div class="nav"><a class="on" href="index.html">Live board</a><a href="teams.html">Team stats</a></div>
+<div class="chips"><div class="nav"><a class="on" href="index.html">Live board</a><a href="teams.html">Team stats</a>{ANALYST_LINK}</div>
 <span style="width:10px"></span>{chips}<button class="chip" id="theme">Light / dark</button></div></div>
 <h2><span class="pulse"></span>Live now · <span id="livecount">{len(live)}</span></h2>{live_html}
 <h2>Coming up · {len(board['upcoming'])}</h2>{_upcoming(board['upcoming'], links)}
