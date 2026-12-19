@@ -43,6 +43,11 @@ engine: *who wins? next goal? goal in the next 15 min? over 2.5? both teams to s
 back? Milan clean sheet? red card / penalty chance?* and *what if Milan score now? what if Como get a red card?*
 It runs in the browser: no server, no API key.
 
+**🧠 Claude analyst** (`analyst/`). The board's agent answers instantly from the maths. For real reasoning there's a
+page on claude.ai where Claude searches the live score, lineups and team news, re-runs the brain on that state, and then
+thinks it through: its own percentages, predicted score, what the model can't see, where it disagrees and why.
+Build it with `python analyst/build.py OUT_DIR`; it needs claude.ai to run, so it isn't part of the GitHub Pages site.
+
 **Team stats** (`teams.html`): every league's table plus how teams are really playing: form, trend,
 the brain's power rating, goals and shot-based xG for/against, shots on target, a "luck" index (goals
 vs chances at both ends, which tends to even out), home/away points, clean sheets, BTTS, over 2.5.

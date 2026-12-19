@@ -1,0 +1,245 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Match Brain analyst</title>
+<meta name="claude:search" content="A football match analyst: pick a live or upcoming game and Claude researches the live score and team news on the web, runs the Match Brain prediction model on it, then thinks through a reasoned prediction with probabilities, a predicted score, risks and confidence. Works like a pundit's chat beside a scoreboard, with follow-up questions.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@600;700&family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#ffffff,#0a1a13);--ink:light-dark(#0c1f17,#eaf3ee);--mute:light-dark(#56675f,#9db3a8);
+ --line:light-dark(#dfe7e2,#1d3a2d);--card:light-dark(#f4f8f5,#0f251b);--pitch:#0f4d32;--chalk:#f3f7f1;--home:#1f8a4c;--draw:#9aa5a0;--away:#ff4d2e;--acc:#ff4d2e}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 Inter,system-ui,sans-serif;overflow-x:clip}
+h1,h2,h3,.big{font-family:"Barlow Condensed",Inter,sans-serif;font-weight:700;line-height:1.05;margin:0}
+button,input,textarea{font:inherit}
+.band{background:var(--pitch);color:var(--chalk);padding:28px 16px 22px;background-image:linear-gradient(90deg,rgba(255,255,255,.06) 50%,transparent 50%);background-size:120px 100%}
+.wrap{max-width:1240px;margin:0 auto}
+.band h1{font-size:clamp(34px,6vw,52px)}
+.band p{margin:6px 0 0;max-width:62ch;opacity:.9}
+.band small{display:block;margin-top:8px;opacity:.7;font-size:13px}
+main{max-width:1240px;margin:0 auto;padding:18px 16px 60px;display:grid;grid-template-columns:minmax(0,340px) minmax(0,1fr);gap:22px}
+@media(max-width:860px){main{grid-template-columns:minmax(0,1fr)}}
+#pick input{width:100%;padding:12px;border:1px solid var(--line);border-radius:12px;background:var(--card);color:var(--ink);font-size:16px}
+.list{margin-top:10px;display:grid;gap:8px;max-height:70vh;overflow:auto;padding-right:2px}
+@media(max-width:860px){.list{max-height:none;grid-auto-flow:column;grid-auto-columns:minmax(240px,1fr);overflow-x:auto;scroll-snap-type:x mandatory}.list .m{scroll-snap-align:start}}
+.grp{font-size:13px;color:var(--mute);margin:14px 0 2px;font-weight:600}
+.m{display:block;width:100%;text-align:left;border:1px solid var(--line);background:var(--card);color:var(--ink);border-radius:12px;padding:10px 12px;cursor:pointer;min-height:44px}
+.m[aria-pressed=true]{border-color:var(--acc);box-shadow:0 0 0 2px var(--acc) inset}
+.m small{color:var(--mute);font-size:13px}.m b{display:block;font-weight:600}
+.live{color:var(--acc);font-weight:600}
+.bar{display:flex;height:8px;border-radius:99px;overflow:hidden;margin-top:6px;gap:2px}
+.bar i{display:block}
+.board{border-radius:16px;background:var(--pitch);color:var(--chalk);padding:18px}
+.board .lg{font-size:13px;opacity:.8}
+.sb{display:grid;grid-template-columns:minmax(0,1fr) auto minmax(0,1fr);gap:12px;align-items:center;margin:8px 0}
+.sb .t{font-family:"Barlow Condensed";font-size:clamp(24px,4vw,36px);font-weight:700;line-height:1.05}
+.sb .t.a{text-align:right}.sb .s{font-family:"Barlow Condensed";font-size:clamp(34px,6vw,52px);font-weight:700}
+.l3{display:flex;justify-content:space-between;font-size:14px;margin-top:6px}
+.kv{display:flex;flex-wrap:wrap;gap:8px 18px;margin-top:12px;font-size:14px}
+.kv b{font-size:18px;display:block}
+.bold{margin-top:10px;background:rgba(255,77,46,.18);border-left:3px solid var(--acc);padding:8px 10px;border-radius:6px;font-size:14px}
+.ask{margin-top:16px}
+.ask textarea{width:100%;min-height:64px;padding:12px;border-radius:12px;border:1px solid var(--line);background:var(--card);color:var(--ink);font-size:16px;resize:vertical}
+.chips{display:flex;gap:8px;flex-wrap:wrap;margin:10px 0}
+.chips button{border:1px solid var(--line);background:var(--bg);color:var(--ink);border-radius:99px;padding:8px 12px;min-height:40px;cursor:pointer}
+.go{background:var(--acc);color:#fff;border:0;border-radius:12px;padding:12px 20px;font-weight:600;min-height:48px;cursor:pointer}
+.go:disabled{opacity:.5;cursor:default}
+:focus-visible{outline:3px solid var(--acc);outline-offset:2px}
+.steps{list-style:none;padding:0;margin:18px 0 0;display:grid;gap:6px}
+.steps li{display:flex;gap:10px;align-items:center;font-size:15px;color:var(--mute)}
+.steps li::before{content:"";width:12px;height:12px;border-radius:50%;border:2px solid var(--line);flex:none}
+.steps li.run{color:var(--ink)}.steps li.run::before{border-color:var(--acc);border-top-color:transparent;animation:sp 1s linear infinite}
+.steps li.done{color:var(--ink)}.steps li.done::before{background:var(--home);border-color:var(--home)}
+.steps li.skip::before{background:var(--draw);border-color:var(--draw)}
+@keyframes sp{to{transform:rotate(360deg)}}
+@media(prefers-reduced-motion:reduce){.steps li.run::before{animation:none}}
+.out{margin-top:18px}
+.msg{border-top:1px solid var(--line);padding:16px 0}
+.msg.me{color:var(--mute);font-weight:600}
+.msg h3{font-size:24px;margin:16px 0 6px}
+.msg ul{padding-left:20px;margin:6px 0}
+.msg p{margin:8px 0;max-width:72ch}
+.think{color:var(--mute);font-style:italic}
+.src{font-size:13px;color:var(--mute);display:flex;flex-wrap:wrap;gap:6px 14px}
+.src a{color:inherit}
+.note{font-size:13px;color:var(--mute);margin-top:8px}
+.warn{background:var(--card);border:1px solid var(--line);padding:12px;border-radius:12px;margin-top:12px}
+</style></head><body>
+<header class="band"><div class="wrap">
+<h1>Match Brain analyst</h1>
+<p>Pick a game and ask. Claude searches the live score and team news, runs the Match Brain model on what it finds, then thinks it through before answering.</p>
+<small id="stamp">Loading matches…</small>
+</div></header>
+<main>
+<section id="pick" aria-label="Choose a match">
+<label for="find" class="grp">Find a match</label>
+<input id="find" placeholder="Team or league…" autocomplete="off">
+<div id="list" class="list"></div>
+<p class="note">Not listed? Type any game, e.g. "Raja v Wydad", in the question box on the right.</p>
+</section>
+<section aria-label="Analysis">
+<div id="board" class="board"></div>
+<div class="ask">
+<label for="q" class="grp">Your question</label>
+<textarea id="q" placeholder="e.g. Full analysis: who wins and what's the score?"></textarea>
+<div class="chips" id="presets"></div>
+<button class="go" id="go">Analyse</button>
+<div id="nosample" class="warn" hidden>The analyst needs Claude, so open this page on claude.ai (signed in) to use it. The model numbers above still work.</div>
+</div>
+<ol class="steps" id="steps" hidden>
+<li id="s1">Researching the live score, lineups and team news</li>
+<li id="s2">Running the Match Brain model on the current state</li>
+<li id="s3">Thinking it through</li>
+</ol>
+<div class="src" id="src"></div>
+<div class="out" id="out"></div>
+<form id="fu" hidden><label for="fq" class="grp">Follow-up</label>
+<div style="display:flex;gap:8px"><input id="fq" style="flex:1;padding:12px;border-radius:12px;border:1px solid var(--line);background:var(--card);color:var(--ink);font-size:16px" placeholder="Ask more about this game…" autocomplete="off">
+<button class="go">Ask</button></div></form>
+<p class="note">Educational model: probabilities, not promises. Not betting advice.</p>
+</section>
+</main>
+<script>
+/*ENGINE*/
+</script>
+<script>
+{
+const $=i=>document.getElementById(i);
+const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const pc=p=>p==null?'–':Math.round(100*p)+'%';
+const PRESETS=['Full analysis','Who wins and why?','Predict the exact score','Will there be a comeback?','Over or under 2.5 goals?','What could go wrong for the favourite?'];
+let D={matches:[],generated:''},sample=null,state={sel:null,q:'',msgs:[],research:null,brain:null};
+
+function bar(r){return `<div class="bar"><i style="flex:${r.home};background:var(--home)"></i><i style="flex:${r.draw};background:var(--draw)"></i><i style="flex:${r.away};background:var(--away)"></i></div>`;}
+function when(iso){const d=new Date(iso);return d.toLocaleDateString([], {weekday:'short',day:'numeric',month:'short'})+' '+d.toLocaleTimeString([], {hour:'2-digit',minute:'2-digit'});}
+function cur(){return D.matches.find(m=>m.id===state.sel)||null;}
+
+function drawList(){
+ const f=$('find').value.toLowerCase().trim();
+ const ms=D.matches.filter(m=>!f||(m.home+' '+m.away+' '+m.league).toLowerCase().includes(f));
+ const row=m=>`<button class="m" data-id="${esc(m.id)}" aria-pressed="${m.id===state.sel}"><small>${m.live?'<span class="live">● LIVE</span> · ':''}${esc(m.league)} · ${esc(when(m.kickoff))}</small>
+<b>${esc(m.home)}</b><b>${esc(m.away)}</b>${bar(m.pre)}</button>`;
+ const live=ms.filter(m=>m.live),up=ms.filter(m=>!m.live);
+ $('list').innerHTML=(live.length?`<div class="grp">Live now</div>${live.map(row).join('')}`:'')+(up.length?`<div class="grp">Coming up</div>${up.map(row).join('')}`:'')||'<p class="note">No match found.</p>';
+}
+function drawBoard(){
+ const m=cur(),b=state.brain;
+ if(!m){$('board').innerHTML=`<div class="lg">No match picked</div><div class="sb"><div class="t">Pick a game</div><div class="s">v</div><div class="t a">or type one</div></div><div class="l3"><span>The brain's numbers show here.</span></div>`;return;}
+ const r=b&&b.live?b.result:m.pre,lab=b&&b.live?'Live model':'Pre-match model',R=state.research;
+ const score=R&&R.state&&R.state!=='pre'&&R.home_goals!=null?`${R.home_goals}–${R.away_goals}`:'v';
+ const clock=R&&R.state==='in'?` · ${R.minute??'?'}'`:R&&R.state==='post'?' · full time':'';
+ $('board').innerHTML=`<div class="lg">${esc(m.league)} · ${esc(when(m.kickoff))}${esc(clock)}</div>
+<div class="sb"><div class="t">${esc(m.home)}</div><div class="s">${esc(score)}</div><div class="t a">${esc(m.away)}</div></div>
+${bar(r)}<div class="l3"><span><b>${pc(r.home)}</b> home</span><span><b>${pc(r.draw)}</b> draw</span><span><b>${pc(r.away)}</b> away</span></div>
+<div class="kv"><div><small>${lab}</small><b>${esc(b&&b.live?b.pick[0]:m.score_pick)}</b></div><div><small>Expected goals</small><b>${m.lam.toFixed(2)} – ${m.mu.toFixed(2)}</b></div>
+${m.season&&m.season.home?`<div><small>Points per game</small><b>${m.season.home.ppg.toFixed(2)} – ${m.season.away?m.season.away.ppg.toFixed(2):'?'}</b></div>`:''}
+${m.form&&m.form.home?`<div><small>Form</small><b>${esc(m.form.home)} · ${esc(m.form.away)}</b></div>`:''}</div>
+${m.bold?`<div class="bold">🔥 Bold call: the brain backs <b>${esc(m.bold.team)}</b> against the table (${m.bold.gap.toFixed(1)} pts/game behind ${esc(m.bold.against)}).</div>`:''}`;
+}
+function step(id,cls){$(id).className=cls;}
+function md(s){ // tiny, safe Markdown: escape first, then headings, bullets, bold
+ const lines=esc(s).split('\n');let h='',ul=false;
+ for(const L of lines){const t=L.trim();
+  if(/^[-*] /.test(t)){if(!ul){h+='<ul>';ul=true;}h+='<li>'+t.slice(2)+'</li>';continue;}
+  if(ul){h+='</ul>';ul=false;}
+  if(/^#{1,4} /.test(t))h+='<h3>'+t.replace(/^#+ /,'')+'</h3>';else if(t)h+='<p>'+t+'</p>';}
+ if(ul)h+='</ul>';return h.replace(/\*\*(.+?)\*\*/g,'<b>$1</b>');}
+
+async function research(m,q){
+ const lim=await sample.limits().catch(()=>({}));
+ if(!lim.webSearch)return null;
+ const today=new Date().toLocaleDateString('en-CA');
+ const what=m?`${m.home} v ${m.away} (${m.league}, kick-off ${m.kickoff} UTC)`:`the football match the user means in: "${q}"`;
+ const prompt=`Today is ${today}. Search the web for ${what}. I need the CURRENT situation and team news.
+Return only JSON with this shape (null where you can't find it; never guess a score):
+{"match":"Home v Away as you found it","state":"pre"|"in"|"post"|"unknown","minute":number|null,"home_goals":number|null,"away_goals":number|null,
+"home_reds":number,"away_reds":number,"scorers":[{"team":"home"|"away","player":string,"minute":string}],
+"home_shots":number|null,"away_shots":number|null,"home_sot":number|null,"away_sot":number|null,
+"absences":{"home":[string],"away":[string]},"lineups_known":boolean,
+"news":[string],"sources":[{"title":string,"url":string}]}
+"news" = up to 6 short facts that matter for the result: injuries, suspensions, rotation, schedule fatigue, motivation, manager comments, weather.`;
+ return await sample.json(prompt,{webSearch:true,modelTier:'default'});
+}
+function runBrain(m,R){
+ if(!m)return null;
+ if(R&&R.state==='in'&&R.home_goals!=null){
+  const s={minute:+R.minute||45,hg:R.home_goals,ag:R.away_goals,hr:R.home_reds||0,ar:R.away_reds||0,
+   hs:R.home_shots??null,as:R.away_shots??null,hsot:R.home_sot??null,asot:R.away_sot??null};
+  const r=MB.run(m.lam,m.mu,s);return {live:true,state:s,result:r.result,pick:r.pick,top:r.top,next:r.next,g10:r.g10,over:r.over};}
+ return {live:false,result:m.pre,pick:[m.score_pick,null],top:m.top_scores,over25:m.over25,btts:m.btts};
+}
+function brief(m,R,B,q){
+ const data={match:m?{home:m.home,away:m.away,league:m.league,kickoff_utc:m.kickoff}:null,
+  brain_pre_match:m?{win_draw_win:m.pre,expected_goals:{home:m.lam,away:m.mu},predicted_score:m.score_pick,top_scores:m.top_scores,over25:m.over25,btts:m.btts,bold_call:m.bold,confidence:m.confidence}:null,
+  brain_now:B&&B.live?{minute:B.state.minute,score:`${B.state.hg}-${B.state.ag}`,win_draw_win:B.result,predicted_final:B.pick,top_finals:B.top,next_goal:B.next,goal_next_10:B.g10,over:B.over}:null,
+  season_so_far:m?m.season:null,form_last5:m?m.form:null,head_to_head:m?m.h2h:null,web_research:R};
+ return `You are the lead analyst for Match Brain, an educational football prediction model. The user asked: "${q}".
+Here is everything we have (model numbers are probabilities 0-1; "finishing"/"keeping" = goals scored/conceded above or below shot-quality expectation this season; "power" = model rating vs league average):
+${JSON.stringify(data)}
+
+How the model works: Dixon-Coles and Elo ratings from ~30,000 matches, a shots-based performance rating, blended by backtested trust; in-play, a minute-by-minute Markov chain with game state and red cards. It cannot see injuries, lineups, rotation, motivation or tactics: that is your job.
+
+Think like a sharp, independent analyst, not a pundit repeating the favourite:
+1. What the numbers say, in two or three lines.
+2. What the model can't see: use the web research (absences, news, live flow). Say how much each factor should move things.
+3. Where you disagree with the model and why. Challenge it when the evidence supports it; agree when it doesn't. Never just copy bookmakers or other sites.
+4. Your call: your own win/draw/win percentages, predicted score plus two alternatives, confidence (low / medium / high), and the one thing most likely to prove you wrong.
+5. A direct answer to the user's question.
+Use short sections with "## " headings and "- " bullets, **bold** for key numbers. Be concrete, cite numbers, keep it under 350 words. If the research is missing or the match can't be found, say so plainly and work from the model.`;
+}
+async function analyse(){
+ const q=$('q').value.trim()||'Full analysis';const m=cur();
+ if(!m&&!$('q').value.trim()){$('q').focus();return;}
+ if(!sample){$('nosample').hidden=false;return;}
+ $('go').disabled=true;$('steps').hidden=false;['s1','s2','s3'].forEach(s=>step(s,''));$('src').innerHTML='';$('out').innerHTML='';$('fu').hidden=true;
+ state.msgs=[];state.research=null;
+ try{
+  step('s1','run');
+  try{state.research=await research(m,q);step('s1',state.research?'done':'skip');}
+  catch(e){step('s1','skip');if(e&&e.code==='not_granted'){$('nosample').hidden=false;throw e;}}
+  const src=(state.research&&state.research.sources||[]).filter(s=>/^https?:\/\//.test(s.url||'')).slice(0,6);
+  $('src').innerHTML=src.map(s=>`<a href="${esc(s.url)}" target="_blank" rel="noopener">${esc(s.title||s.url)}</a>`).join('');
+  step('s2','run');state.brain=runBrain(m,state.research);drawBoard();step('s2',m?'done':'skip');
+  step('s3','run');
+  const first={role:'user',content:brief(m,state.research,state.brain,q)};
+  await talk([first],q);
+  step('s3','done');
+ }catch(e){if(e&&e.code!=='not_granted')$('out').insertAdjacentHTML('beforeend',`<div class="warn">${esc(e&&e.code==='rate_limited'?'Claude is busy (rate limit). Try again in a minute.':'Something went wrong: '+(e&&e.message||e))}</div>`);}
+ $('go').disabled=false;
+}
+async function talk(msgs,shown){
+ const me=document.createElement('div');me.className='msg me';me.textContent=shown;$('out').appendChild(me);
+ const box=document.createElement('div');box.className='msg';box.innerHTML='<p class="think">Thinking… <span>0</span>s</p>';$('out').appendChild(box);
+ const t0=Date.now(),tick=setInterval(()=>{const s=box.querySelector('.think span');if(s)s.textContent=Math.round((Date.now()-t0)/1000);},1000);
+ try{
+  const r=await sample(msgs,{modelTier:'complex',cache:false,onText:({text})=>{if(text)box.innerHTML=md(text);}});
+  box.innerHTML=md(r.text);msgs.push({role:'assistant',content:r.text});state.msgs=msgs;$('fu').hidden=false;
+ }finally{clearInterval(tick);}
+}
+async function followUp(e){
+ e.preventDefault();const q=$('fq').value.trim();if(!q||!state.msgs.length)return;$('fq').value='';
+ const msgs=[...state.msgs,{role:'user',content:q+'\n(Stay with the same match and data. Short answer, with your reasoning.)'}];
+ try{await talk(msgs,q);}catch(err){$('out').insertAdjacentHTML('beforeend',`<div class="warn">${esc(err&&err.message||'Could not answer')}</div>`);}
+}
+function pick(id){state.sel=id;state.research=null;state.brain=null;drawList();drawBoard();}
+
+$('presets').innerHTML=PRESETS.map(p=>`<button type="button">${esc(p)}</button>`).join('');
+$('presets').addEventListener('click',e=>{const b=e.target.closest('button');if(b){$('q').value=b.textContent;analyse();}});
+$('list').addEventListener('click',e=>{const b=e.target.closest('.m');if(b)pick(b.dataset.id);});
+$('find').addEventListener('input',drawList);
+$('go').addEventListener('click',analyse);
+$('fu').addEventListener('submit',followUp);
+window.claude?.hot?.snapshot(()=>({sel:state.sel,q:$('q').value}));
+async function start(saved){
+ try{D=await (await fetch('matches.json')).json();}catch(e){}
+ $('stamp').textContent=`Model numbers from ${new Date(D.generated).toLocaleString([], {dateStyle:'medium',timeStyle:'short'})} · ${D.matches.length} games`;
+ state.sel=saved&&saved.sel||(D.matches.find(m=>m.live)||D.matches[0]||{}).id||null;
+ if(saved&&saved.q)$('q').value=saved.q;
+ drawList();drawBoard();
+ (window.claude?.use?.('sample')??Promise.resolve(null)).then(s=>{sample=s;if(!s)$('nosample').hidden=false;}).catch(()=>{$('nosample').hidden=false;});
+}
+window.claude?.hot?.ready?window.claude.hot.ready(start):start(window.claude?.hot?.data??{});
+}
+</script>
+</body></html>
