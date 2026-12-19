@@ -139,3 +139,14 @@ def test_team_rows_table_and_form(tmp_path):
     assert top["team"] == "A" and top["pts"] == 10 and top["form"] == "WWWD"
     assert top["clean_sheets"] == pytest.approx(0.75)
     assert [r["pos"] for r in t] == [1, 2, 3]
+
+
+def test_botola_history_respects_rate_limit(tmp_path, monkeypatch):
+    from football_ai import botola
+    monkeypatch.setattr(botola, "RAW", tmp_path)
+    monkeypatch.setattr(botola, "_limited", [True])         # API already said 429 in this run
+    cur = botola.season_of(pd.Timestamp.now().date())
+    (tmp_path / "2020-2021").mkdir()
+    logs = []
+    assert botola.history(seasons=("2020-2021", cur), log=logs.append) == []   # no crash, no calls
+    assert any("rate limit" in m for m in logs)

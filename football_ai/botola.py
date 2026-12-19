@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import time
+import urllib.error
 import urllib.request
 from datetime import date, datetime, timedelta, timezone
 
@@ -26,22 +27,36 @@ LIVE = {"1H": "First Half", "HT": "Halftime", "2H": "Second Half", "ET": "Extra 
 DONE = {"FT", "AET", "PEN", "AP", "Match Finished"}
 OFF = {"PST", "CANC", "ABD", "SUSP", "AWD", "WO", "Postponed", "Cancelled"}
 _last_call = [0.0]
+_limited = [False]
+
+
+class RateLimited(Exception):
+    """The free API said "slow down": stop asking for the rest of this run."""
 
 
 def _get(path: str) -> dict:
+    if _limited[0]:
+        raise RateLimited("TheSportsDB rate limit hit earlier in this run")
     wait = 2.1 - (time.time() - _last_call[0])      # free tier: 30 requests a minute
     if wait > 0:
         time.sleep(wait)
     req = urllib.request.Request(f"{API}/{path}", headers={"User-Agent": "match-brain-edu/0.3"})
-    for attempt in range(4):
+    for attempt in range(3):
         try:
             with urllib.request.urlopen(req, timeout=25) as r:
                 _last_call[0] = time.time()
                 return json.loads(r.read().decode("utf-8") or "{}")
-        except Exception:
-            if attempt == 3:
+        except urllib.error.HTTPError as exc:
+            _last_call[0] = time.time()
+            if exc.code == 429:       # be polite: no retries, no more calls this run
+                _limited[0] = True
+                raise RateLimited("TheSportsDB rate limit (429)") from exc
+            if attempt == 2:
                 raise
-            time.sleep(3 * (attempt + 1))
+        except Exception:
+            if attempt == 2:
+                raise
+        time.sleep(3 * (attempt + 1))
     return {}
 
 
@@ -115,8 +130,14 @@ def history(seasons=SEASONS, log=print) -> list[FeedMatch]:
     for s in seasons:
         empty_streak = 0
         for r in range(1, MAX_ROUNDS + 1):
+            cached = (RAW / s / f"r{r:02d}.json").exists()
+            if s != cur and not cached:
+                continue              # past seasons come from the committed cache only
             try:
                 evs = fetch_round(s, r, refresh=False)
+            except RateLimited as exc:
+                log(f"  ! botola: {exc}; using what's cached")
+                break
             except Exception as exc:
                 log(f"  ! botola {s} round {r}: {exc}")
                 continue
