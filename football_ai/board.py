@@ -276,14 +276,14 @@ def _live_card(m, link):
              + _stat("Possession", st["home"].get("possession"), st["away"].get("possession"), "{:.0f}%"))
     nxt_over = next((k for k, v in m["over"].items() if float(k) > sum(m["score"])), None)
     over_txt = f"<div><small>Over {nxt_over}</small><b>{pct(m['over'][nxt_over])}</b></div>" if nxt_over else ""
-    return f"""<a class="card" href="{link}" data-league="{m['league']}">
+    return f"""<a class="card" href="{link}" data-league="{m['league']}" data-id="{E(m['id'])}">
 <div style="display:flex;justify-content:space-between"><span class="lg">{E(m['league_name'])}</span>
-<span class="minute">● {E(m['status'] or str(int(m['minute'])) + "'")}</span></div>
-<div class="sb"><div class="t">{E(m['home'])}</div><div class="s">{m['score'][0]}–{m['score'][1]}</div><div class="t a">{E(m['away'])}</div></div>
-{_bar3(r, m['home'], m['away'])}{pre}
-<div class="kv"><div><small>Next goal home · away</small><b><span style="color:var(--home)">●</span> {pct(ng['home'])} · <span style="color:var(--away)">●</span> {pct(ng['away'])}</b></div>
-<div><small>Goal next 10'</small><b>{pct(m['goal_next_10'])}</b></div>{over_txt}</div>
-<div class="sub" style="margin-top:10px">Predicted final: {scores}</div>
+<span class="minute js-min">● {E(m['status'] or str(int(m['minute'])) + "'")}</span></div>
+<div class="sb"><div class="t">{E(m['home'])}</div><div class="s js-score">{m['score'][0]}–{m['score'][1]}</div><div class="t a">{E(m['away'])}</div></div>
+<div class="js-bar">{_bar3(r, m['home'], m['away'])}</div>{pre}
+<div class="kv"><div><small>Next goal home · away</small><b class="js-ng"><span style="color:var(--home)">●</span> {pct(ng['home'])} · <span style="color:var(--away)">●</span> {pct(ng['away'])}</b></div>
+<div><small>Goal next 10'</small><b class="js-g10">{pct(m['goal_next_10'])}</b></div><div class="js-over">{over_txt.replace("<div>", "").replace("</div>", "")}</div></div>
+<div class="sub js-pred" style="margin-top:10px">Predicted final: {scores}</div>
 {stats}{_timeline(m['incidents'], m['home'], m['away'])}</a>"""
 
 
@@ -300,10 +300,10 @@ def _upcoming(rows, links):
         out.append(f"<div class='daygroup'><div class='day' data-utc='{ms[0]['kickoff']}' data-fmt='day'>{d}</div>")
         for m in ms:
             top = m["pick_score"]
-            out.append(f"""<a class="row" href="{links[m['id']]}" data-league="{m['league']}">
+            out.append(f"""<a class="row" href="{links[m['id']]}" data-league="{m['league']}" data-id="{E(m['id'])}">
 <span data-utc="{m['kickoff']}" class="sub">{m['kickoff'][11:16]}</span>
-<span class="teams"><div>{E(m['home'])}</div><div>{E(m['away'])}</div><small>{E(m['league_name'])} · predicted <b>{top[0]}</b> ({pct(top[1])}){_mkt(m)}</small></span>
-<span>{_bar3(m['result'], m['home'], m['away'])}</span>
+<span class="teams"><div>{E(m['home'])}</div><div>{E(m['away'])}</div><small>{E(m['league_name'])} · predicted <b>{top[0]}</b> ({pct(top[1])}){_mkt(m)}<br><span class="js-live"></span></small></span>
+<span class="js-bar">{_bar3(m['result'], m['home'], m['away'])}</span>
 <span class="n">{m['xg']['home']:.2f}<small>{m['xg']['away']:.2f}</small></span>
 <span class="n opt">{pct(m['over25'])}</span><span class="n opt">{pct(m['btts'])}</span><span class="sub">›</span></a>""")
         out.append("</div>")
@@ -415,7 +415,22 @@ def _track(t):
             f"<div class='lg' style='margin:14px 0 6px'>Learning journal</div><ul class='sub' style='margin:0;padding-left:18px'>{journal}</ul></div></div>")
 
 
+def live_data(board: dict) -> str:
+    """Pre-match expected goals + feed ids for the browser-side live engine."""
+    from .feeds import ESPN_CODES
+    out = {}
+    for m in board["live"] + board["upcoming"]:
+        src = "tsdb" if m["league"] == "mar.1" else ESPN_CODES.get(m["league"])
+        p = m.get("_pred") or {}
+        rates = p.get("pre_match") or ({"lam": m["xg"]["home"], "mu": m["xg"]["away"]} if m.get("xg") else None)
+        if src and rates:
+            out[m["id"]] = {"src": src, "lam": round(float(rates["lam"]), 4), "mu": round(float(rates["mu"]), 4),
+                            "home": m["home"], "away": m["away"]}
+    return json.dumps(out).replace("</", "<\\/")
+
+
 def render(board: dict, links: dict, refresh: int = 0, leagues=None) -> str:
+    from .live_js import BOARD_LIVE, LIVE_ENGINE
     leagues = leagues or sorted({m["league"] for k in ("live", "upcoming", "finished") for m in board[k]})
     chips = "<button class='chip' data-lg='all'>All</button>" + "".join(
         f"<button class='chip' data-lg='{lg}'>{E(LEAGUE_SHORT.get(lg, lg))}</button>" for lg in leagues)
@@ -429,7 +444,8 @@ def render(board: dict, links: dict, refresh: int = 0, leagues=None) -> str:
 <meta name="viewport" content="width=device-width,initial-scale=1"><title>Match Brain · Live board</title>
 <style>{CSS}</style></head><body><div class="viz-root"><div class="wrap">
 <div class="top"><div><div class="brand">Match Brain <span>· live board</span></div>
-<div class="meta">Updated <span data-utc="{gen}">{gen[11:16]} UTC</span>{refresh_txt}</div></div>
+<div class="meta">Brain updated <span data-utc="{gen}">{gen[11:16]} UTC</span>{refresh_txt} ·
+<span style="color:var(--live)">●</span> <span id="livestamp">live scores update every 30 s</span></div></div>
 <div class="chips"><div class="nav"><a class="on" href="index.html">Live board</a><a href="teams.html">Team stats</a></div>
 <span style="width:10px"></span>{chips}<button class="chip" id="theme">Light / dark</button></div></div>
 <h2><span class="pulse"></span>Live now · {len(live)}</h2>{live_html}
@@ -440,4 +456,5 @@ def render(board: dict, links: dict, refresh: int = 0, leagues=None) -> str:
 <p class="note">Educational model: five experts (Dixon-Coles and Elo per league and across Europe, plus the betting market)
 weighted by how well each has predicted lately; in-play Markov chain; live data from ESPN's public scoreboard.
 Probabilities, not promises. Click any match for its full dashboard (exact-score grid, scorers, VAR, cards, corners, HT/FT, handicaps).</p>
-</div></div><div class="tip"></div><script>{JS.replace('__REFRESH__', str(int(refresh)))}</script></body></html>"""
+</div></div><div class="tip"></div><script id="live-data" type="application/json">{live_data(board)}</script>
+<script>{JS.replace('__REFRESH__', str(int(refresh)))}</script><script>{LIVE_ENGINE}{BOARD_LIVE}</script></body></html>"""
