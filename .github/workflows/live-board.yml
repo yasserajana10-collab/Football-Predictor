@@ -1,0 +1,68 @@
+name: Live board
+
+on:
+  schedule:
+    - cron: "*/10 11-23 * * 5,6,0,1"   # match windows (UTC), Fri-Mon: every 10 minutes
+    - cron: "17 */3 * * *"              # rest of the week: every 3 hours, keeps learning
+  workflow_dispatch:                    # "Run workflow" button
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: live-board
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -e .
+
+      # The brain's memory (predictions, trust weights, learned incident rates, synced results)
+      # is carried from run to run in the Actions cache.
+      - name: Restore brain memory
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            data/brain.json
+            data/feed_results.csv
+            data/raw
+          key: brain-${{ github.run_id }}
+          restore-keys: brain-
+
+      - name: Learn from new results
+        run: python -m football_ai sync
+      - name: Build the board
+        run: python -m football_ai board --out site --refresh 300
+
+      - name: Save brain memory
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            data/brain.json
+            data/feed_results.csv
+            data/raw
+          key: brain-${{ github.run_id }}
+
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4

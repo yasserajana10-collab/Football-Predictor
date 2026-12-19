@@ -328,6 +328,7 @@ def main(argv=None):
     p = sub.add_parser("board", help="live + upcoming + results board (terminal + static HTML)")
     p.add_argument("--only", default=BOARD); p.add_argument("--out", default="dashboards/board")
     p.add_argument("--days", type=int, default=7)
+    p.add_argument("--refresh", type=int, default=0, help="auto-reload the page every N seconds (0 = off)")
     p = sub.add_parser("serve", help="auto-refreshing live board web server that keeps learning")
     p.add_argument("--only", default=BOARD); p.add_argument("--port", type=int, default=8000)
     p.add_argument("--poll", type=int, default=60)
@@ -359,7 +360,7 @@ def main(argv=None):
     brain.ready()
     if args.cmd == "board":
         from .serve import snapshot
-        path, b = snapshot(brain, args.only.split(","), Path(args.out), days_ahead=args.days)
+        path, b = snapshot(brain, args.only.split(","), Path(args.out), days_ahead=args.days, refresh=args.refresh)
         print_board(b)
         print(f"\nBoard: {path.resolve()}")
         return

@@ -102,7 +102,7 @@ def serve(brain, leagues, port: int = 8000, poll: int = 60):
     ThreadingHTTPServer(("0.0.0.0", port), make_handler(engine)).serve_forever()
 
 
-def snapshot(brain, leagues, out_dir: Path, days_back: int = 2, days_ahead: int = 7) -> Path:
+def snapshot(brain, leagues, out_dir: Path, days_back: int = 2, days_ahead: int = 7, refresh: int = 0):
     """Static version: index.html + one page per live/upcoming match."""
     engine = Engine(brain, leagues, days_back=days_back, days_ahead=days_ahead)
     engine.refresh()
@@ -116,5 +116,5 @@ def snapshot(brain, leagues, out_dir: Path, days_back: int = 2, days_ahead: int 
                 "</body>", "<a href='index.html' style='position:fixed;left:16px;bottom:16px;background:#efefef;"
                 "color:#191919;padding:8px 12px;border-radius:99px;font:13px system-ui;text-decoration:none'>← Live board</a></body>")
             (out_dir / name).write_text(page)
-    (out_dir / "index.html").write_text(bd.render(engine.board, links))
+    (out_dir / "index.html").write_text(bd.render(engine.board, links, refresh=refresh))
     return out_dir / "index.html", engine.board
