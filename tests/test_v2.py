@@ -226,3 +226,10 @@ def test_risky_slip_puts_bold_calls_first_and_ends_with_an_exact_score():
     assert len({l["id"] for l in legs}) == 5                 # the exact score comes from a different game
     assert [l["p"] for l in mixed_slip([{"p": p} for p in (.5, .9, .6, .7, .8, .55)])] == [.9, .8, .7, .6, .55]
     assert fair_odds(0.5) == "2.00" and fair_odds(0.01) == "100"
+
+
+def test_market_score_is_only_a_comparison():
+    assert mk.market_score(None) is None and mk.market_score({"home": 0.5}) is None
+    s = mk.market_score({"home": 0.62, "draw": 0.22, "away": 0.16}, -0.05)
+    a, b = map(int, s.split("-"))
+    assert a > b                                            # a heavy favourite is priced to win

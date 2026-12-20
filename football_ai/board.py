@@ -79,7 +79,7 @@ def build(brain, matches, log_predictions: bool = True) -> dict:
                                  "safe": {"label": mk.banker_label(snap_["safe"]["key"], home, away), "p": snap_["safe"]["p"]},
                                  "win": snap_["win"],
                                  "play": {"label": mk.banker_label(snap_["play"]["key"], home, away), "p": snap_["play"]["p"]},
-                                 "exact": snap_["exact"], "alts": play_alternatives(p["matrix"], home, away),
+                                 "exact": snap_["exact"], "market_score": snap_.get("market_score"), "alts": play_alternatives(p["matrix"], home, away),
                                  "_pred": p, "_live": False})
             elif m.state == "post":
                 pre = _logged(brain, home, away)
@@ -238,6 +238,10 @@ def track_record(brain) -> dict:
         out["mixed"] = track(mixed_s)
     if risky_s:
         out["risky"] = track(risky_s)
+    ms = [p for p in graded if p.get("market_score")]
+    if ms:
+        out["own_score"] = {"n": len(ms), "own": sum(p["exact_hit"] for p in ms),
+                            "market": sum(p["market_score"] == p["result"] for p in ms)}
     # Model vs bookmakers on the same matches: the honest test of "can it beat the market?"
     vs = [p for p in graded if p.get("market") and p.get("p_model")]
     if vs:
@@ -431,13 +435,24 @@ def _upcoming(rows, links):
             top = m["pick_score"]
             out.append(f"""<a class="row" href="{links[m['id']]}" data-league="{m['league']}" data-id="{E(m['id'])}">
 <span data-utc="{m['kickoff']}" class="sub">{m['kickoff'][11:16]}</span>
-<span class="teams"><div>{E(m['home'])}</div><div>{E(m['away'])}</div><small>{E(m['league_name'])} · predicted <b>{top[0]}</b> ({pct(top[1])}){_mkt(m)}{_bold(m)}{_banker(m)}<br><span class="js-live"></span></small></span>
+<span class="teams"><div>{E(m['home'])}</div><div>{E(m['away'])}</div><small>{E(m['league_name'])} · predicted <b>{top[0]}</b> ({pct(top[1])}){_own(m)}{_mkt(m)}{_bold(m)}{_banker(m)}<br><span class="js-live"></span></small></span>
 <span class="js-bar">{_bar3(m['result'], m['home'], m['away'])}</span>
 <span class="n">{m['xg']['home']:.2f}<small>{m['xg']['away']:.2f}</small></span>
 <span class="n opt">{pct(m['over25'])}</span><span class="n opt">{pct(m['btts'])}</span><span class="sub">›</span></a>""")
         out.append("</div>")
     out.append("</div>")
     return "".join(out)
+
+
+def _own(m):
+    ms = m.get("market_score")
+    if not ms:
+        return ""
+    top = m["pick_score"][0]
+    if ms == top:
+        return f" <span class='sub' data-tip='Its own study lands on the same score the bookmaker prices imply'>· same as market</span>"
+    return (f" <span class='bold' data-tip='The brain studied form, shots and strength itself. Bookmaker prices would point to {ms}.'>"
+            f"· own view, market says {ms}</span>")
 
 
 def _banker(m):
@@ -612,6 +627,15 @@ def _bold_kpi(t):
             f"<span class='sub'>live so far · backtest: brain 42%, table 30% (130 calls)</span></div>")
 
 
+def _own_kpi(t):
+    o = t.get("own_score")
+    exact = pct(t["exact"], 1) if "exact" in t else "—"
+    vs = (f"vs bookmaker-implied score on {o['n']} games with odds: brain {o['own']}, market {o['market']}" if o
+          else "bookmaker comparison fills in as games with odds finish")
+    return (f"<div class='kpi'><small class='sub'>🔬 Exact score · own study</small><b>{exact}</b>"
+            f"<span class='sub'>live hit rate · backtest 12.3% (3,437 games) · {vs}</span></div>")
+
+
 def _banker_kpi(t):
     b = t.get("banker")
     live = f"{b['hits']}/{b['n']}" if b else "—"
@@ -633,7 +657,7 @@ def _track(t):
             f"<span class='sub'>baseline {pct(base.get('accuracy', 0), 1) if base else '—'} · {bt.get('n', 0)} matches</span></div>"
             f"<div class='kpi'><small class='sub'>Brain v{t.get('brain_version', 1)} · most trusted expert</small>"
             f"<b>{pct(t['top_trust'])}</b><span class='sub'>{E(t['top_expert'])} · draw corr {t['rho_offset']:+.3f}</span></div>"
-            + _bold_kpi(t) + _banker_kpi(t) + "</div>")
+            + _bold_kpi(t) + _banker_kpi(t) + _own_kpi(t) + "</div>")
     kpis += _vs_market(t) + _trust(t)
     journal = "".join(f"<li>{E(j)}</li>" for j in t.get("journal", []))
     return (kpis + "<div class='two'><div class='card'><div class='lg' style='margin-bottom:8px'>Is it honest? Calibration</div>"

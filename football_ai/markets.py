@@ -191,6 +191,16 @@ def rates_from_odds(odds: dict) -> tuple[float, float]:
     return float(l), float(m)
 
 
+def market_score(odds: dict | None, rho: float = 0.0) -> str | None:
+    """The exact score a bookmaker's prices point to (same pick rule), kept only to compare with the brain's own."""
+    if not odds or not all(odds.get(k) for k in ("home", "draw", "away")):
+        return None
+    try:
+        return pick_score(score_matrix(*rates_from_odds(odds), rho))[0]
+    except Exception:
+        return None
+
+
 # --- The banker: the one safe thing to say about every game -------------------------------------
 # A 1X2 pick tops out near 50-55% for every model in the world, so "80% sure" is only honest on
 # a *safer market*. Every game gets the most informative market the model rates at >= BANKER_MIN

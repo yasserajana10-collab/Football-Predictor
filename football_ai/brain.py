@@ -560,6 +560,9 @@ class Brain:
                 "weights": r["weights"], "cross_league": r["cross_league"], "made_at": datetime.now().isoformat(timespec="seconds"), "graded": False}
         if odds:
             snap["market"] = {k: odds[k] for k in ("home", "draw", "away")}
+            ms = mk.market_score(odds, r["rho"])
+            if ms:
+                snap["market_score"] = ms
         bold = self.bold_call(home, away, pb)
         if bold:
             snap["bold"] = bold["side"]
