@@ -208,12 +208,17 @@ def test_banker_below_bar_is_flagged_not_hidden():
     assert not b["meets"] and b["key"] in mk.BANKERS
 
 
-def test_bet_slip_takes_the_five_safest_games_per_day():
-    from football_ai.board import build_slips
-    mk_ = lambda i, day, p: {"id": i, "home": f"H{i}", "away": f"A{i}", "league_name": "X", "kickoff": f"{day}T{10 + i:02d}:00:00+00:00",
-                             "banker": {"label": "Under 4.5 goals", "p": p}}
-    up = [mk_(i, "2026-12-20", 0.80 + i / 100) for i in range(7)] + [mk_(9, "2026-12-21", 0.9)]
-    s = build_slips(up)
-    assert [len(x["legs"]) for x in s] == [5, 1]
-    assert min(l["p"] for l in s[0]["legs"]) == pytest.approx(0.82)    # the two weakest were left out
-    assert s[0]["prob"] == pytest.approx(np.prod([0.82, 0.83, 0.84, 0.85, 0.86]))
+def test_safe_slip_keeps_the_whole_slip_above_80():
+    from football_ai.board import safe_slip
+    items = [{"p": p} for p in (0.97, 0.96, 0.95, 0.94, 0.90, 0.85)]
+    legs = safe_slip(items)
+    assert np.prod([l["p"] for l in legs]) >= 0.80
+    assert [l["p"] for l in legs] == [0.97, 0.96, 0.95, 0.94]     # the 5th (0.90) would drop it to 0.78
+    assert safe_slip([{"p": 0.7}]) == []                           # nothing honest to offer
+
+
+def test_risky_slip_puts_bold_calls_first():
+    from football_ai.board import risky_slip
+    items = [{"id": i, "p": 0.9 - i / 20} for i in range(6)] + [{"id": 9, "p": 0.4, "bold": True}]
+    legs = risky_slip(items)
+    assert legs[0]["id"] == 9 and len(legs) == 5

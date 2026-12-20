@@ -207,7 +207,11 @@ BANKERS = {   # key: (label template, hit test on (home goals, away goals))
     "u45": ("Under 4.5 goals", lambda h, a: h + a <= 4),
     "home_scores": ("{home} to score", lambda h, a: h >= 1),
     "away_scores": ("{away} to score", lambda h, a: a >= 1),
+    # slip-only legs: too obvious to be a game's banker, but ~95% safe, which is what an 80% slip needs
+    "o05": ("Over 0.5 goals", lambda h, a: h + a >= 1),
+    "u55": ("Under 5.5 goals", lambda h, a: h + a <= 5),
 }
+BANKER_KEYS = ("home_win", "away_win", "1x", "x2", "o15", "u35", "u45", "home_scores", "away_scores")
 
 
 def banker_probs(m: np.ndarray) -> dict:
@@ -216,12 +220,13 @@ def banker_probs(m: np.ndarray) -> dict:
     return {"home_win": float(m[H > A].sum()), "away_win": float(m[H < A].sum()),
             "1x": float(m[H >= A].sum()), "x2": float(m[H <= A].sum()),
             "o15": float(m[T >= 2].sum()), "u35": float(m[T <= 3].sum()), "u45": float(m[T <= 4].sum()),
-            "home_scores": float(m[H >= 1].sum()), "away_scores": float(m[A >= 1].sum())}
+            "home_scores": float(m[H >= 1].sum()), "away_scores": float(m[A >= 1].sum()),
+            "o05": float(m[T >= 1].sum()), "u55": float(m[T <= 5].sum())}
 
 
 def banker(m: np.ndarray, minimum: float = BANKER_MIN) -> dict:
     """The most informative market rated >= `minimum`; if none clears it, the safest one (meets=False)."""
-    pr = banker_probs(m)
+    pr = {k: p for k, p in banker_probs(m).items() if k in BANKER_KEYS}
     ok = {k: p for k, p in pr.items() if p >= minimum}
     key = min(ok, key=ok.get) if ok else max(pr, key=pr.get)
     return {"key": key, "p": pr[key], "meets": bool(ok)}
@@ -233,3 +238,10 @@ def banker_label(key: str, home: str, away: str) -> str:
 
 def banker_hit(key: str, hg: int, ag: int) -> bool:
     return bool(BANKERS[key][1](hg, ag))
+
+
+def safest(m: np.ndarray) -> dict:
+    """The single safest market in the game (used for the 80% slip)."""
+    pr = banker_probs(m)
+    k = max(pr, key=pr.get)
+    return {"key": k, "p": pr[k]}

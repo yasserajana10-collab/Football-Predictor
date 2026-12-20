@@ -565,6 +565,9 @@ class Brain:
             snap["bold"] = bold["side"]
         b = mk.banker(mk.score_matrix(r["lam"], r["mu"], r["rho"]), self.banker_min())
         snap["banker"] = {"key": b["key"], "p": b["p"], "meets": b["meets"]}
+        snap["safe"] = mk.safest(mk.score_matrix(r["lam"], r["mu"], r["rho"]))
+        side = bold["side"] if bold and bold.get("side") in ("home", "away") else max(("home", "away"), key=lambda k: pb[k])
+        snap["win"] = {"side": side, "p": pb[side], "bold": bool(bold)}
         return snap
 
     def grade(self) -> list[dict]:
@@ -604,6 +607,10 @@ class Brain:
                      o25_brier=(p["p_over25"] - (1.0 if hg + ag >= 3 else 0.0)) ** 2)
             if p.get("banker"):
                 p["banker_hit"] = mk.banker_hit(p["banker"]["key"], hg, ag)
+            if p.get("safe"):
+                p["safe_hit"] = mk.banker_hit(p["safe"]["key"], hg, ag)
+            if p.get("win"):
+                p["win_hit"] = o == p["win"]["side"]
             pe = p.get("p_experts") or {k: p[f"p_{k}"] for k in ("dc", "elo") if f"p_{k}" in p}
             blend_ll = logloss(p["p"], o)
             # Hedge update with forgetting. Experts that couldn't price this match take the blend's
