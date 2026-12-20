@@ -79,7 +79,8 @@ def build(brain, matches, log_predictions: bool = True) -> dict:
                                  "safe": {"label": mk.banker_label(snap_["safe"]["key"], home, away), "p": snap_["safe"]["p"]},
                                  "win": snap_["win"],
                                  "play": {"label": mk.banker_label(snap_["play"]["key"], home, away), "p": snap_["play"]["p"]},
-                                 "exact": snap_["exact"], "_pred": p, "_live": False})
+                                 "exact": snap_["exact"], "alts": play_alternatives(p["matrix"], home, away),
+                                 "_pred": p, "_live": False})
             elif m.state == "post":
                 pre = _logged(brain, home, away)
                 hg, ag = m.home_goals, m.away_goals
@@ -134,6 +135,15 @@ def risky_slip(wins: list, exacts: list, size: int = 5, max_bold: int = 2) -> li
 def mixed_slip(items: list, size: int = 5) -> list:
     """Different plays: each game offers its favourite headline play (win, over/under 2.5, both teams to score)."""
     return sorted(items, key=lambda i: -i["p"])[:size]
+
+
+def play_alternatives(matrix, home: str, away: str) -> list[dict]:
+    """Every play the slip could swap to for this game, safest first (the swap button cycles through them)."""
+    alts = [{"label": mk.banker_label(k, home, away), "p": float(v), "safe": k in mk.SAFE_KEYS, "exact": False}
+            for k, v in mk.banker_probs(matrix).items()]
+    alts += [{"label": f"Exact score {sc}", "p": float(pr), "safe": False, "exact": True}
+             for sc, pr in mk.top_scores(matrix, 3)]
+    return sorted(alts, key=lambda a: -a["p"])
 
 
 def fair_odds(p: float) -> str:
@@ -273,8 +283,8 @@ h2{font-size:12px;letter-spacing:.14em;text-transform:uppercase;color:var(--text
 .livegrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(380px,100%),1fr));gap:14px}
 .card{background:var(--surface-1);border:1px solid var(--line);border-radius:16px;padding:16px 18px;display:block}
 .ask{margin-top:12px;color:#1f6feb;font-weight:600;font-size:14px}.card.done{opacity:.85}.bold{color:#e8590c}.bank{color:#1a7f37;font-size:13px}.bank.low{color:var(--text-secondary)}
-#slips[data-m=safe] .sl-risky,#slips[data-m=safe] .sl-mixed,#slips[data-m=mixed] .sl-safe,#slips[data-m=mixed] .sl-risky,#slips[data-m=risky] .sl-safe,#slips[data-m=risky] .sl-mixed{display:none}.leg .n small{display:block;font-weight:400}.good{color:#1a7f37}
-.leg{display:grid;grid-template-columns:3em minmax(0,1fr) 4em;gap:8px;padding:7px 0;border-top:1px solid var(--line);align-items:baseline}.leg .n{text-align:right;font-weight:700}
+#slips[data-m=safe] .sl-risky,#slips[data-m=safe] .sl-mixed,#slips[data-m=mixed] .sl-safe,#slips[data-m=mixed] .sl-risky,#slips[data-m=risky] .sl-safe,#slips[data-m=risky] .sl-mixed{display:none}.leg .n small{display:block;font-weight:400}.swap{background:none;border:1px solid var(--line);border-radius:8px;cursor:pointer;min-width:34px;min-height:34px;color:inherit}.swap:hover{border-color:#338ced}.warn{color:#e8590c}.good{color:#1a7f37}
+.leg{display:grid;grid-template-columns:3em minmax(0,1fr) 4em 36px;gap:8px;padding:7px 0;border-top:1px solid var(--line);align-items:baseline}.leg .n{text-align:right;font-weight:700}
 .slipfoot{margin-top:10px;padding-top:10px;border-top:2px solid var(--line)}.slipfoot b{font-size:20px}.slipfoot .sub{display:block;font-size:13px;margin-top:2px}.card.done .js-min{color:var(--text-secondary)}
 .card:hover{border-color:var(--text-secondary)}
 .lg{font-size:11px;letter-spacing:.1em;text-transform:uppercase;color:var(--text-secondary)}
@@ -449,9 +459,11 @@ def _slip_card(s, mode):
         body = "<div class='sub'>No combination reaches 80% on this day's games. Better no slip than a fake one.</div>"
         foot = ""
     else:
-        body = "".join(f"<div class='leg'><span class='sub' data-utc='{l['kickoff']}'>{l['kickoff'][11:16]}</span>"
-                       f"<span><b>{E(l['label'])}</b>{' 🔥' if l.get('bold') else ''}<small class='sub'> · {E(l['home'])} v {E(l['away'])}</small></span>"
-                       f"<span class='n'>{pct(l['p'])}<small class='sub'>@{fair_odds(l['p'])}</small></span></div>" for l in legs)
+        body = "".join(f"<div class='leg' data-id='{E(l['id'])}' data-label='{E(l['label'])}' data-p='{l['p']:.4f}'>"
+                       f"<span class='sub' data-utc='{l['kickoff']}'>{l['kickoff'][11:16]}</span>"
+                       f"<span><b class='pl'>{E(l['label'])}</b>{' 🔥' if l.get('bold') else ''}<small class='sub'> · {E(l['home'])} v {E(l['away'])}</small></span>"
+                       f"<span class='n pp'>{pct(l['p'])}<small class='sub po'>@{fair_odds(l['p'])}</small></span>"
+                       f"<button class='swap' title='Swap this play for the next-best one in this game' aria-label='Swap play'>🔄</button></div>" for l in legs)
         n = len(legs)
         note = {"safe": (f"Built so the whole slip stays above 80%: {n} of the day's {s['games']} games fit." if n < 5
                          else f"All 5 fit under the 80% rule, best of {s['games']} games."),
@@ -464,6 +476,27 @@ def _slip_card(s, mode):
             f"{body}{foot}</div>")
 
 
+def slip_alts_json(board: dict) -> str:
+    days = {sl["day"] for sl in board.get("slips", [])}
+    data = {m["id"]: m["alts"] for m in board["upcoming"] if m["kickoff"][:10] in days}
+    return json.dumps(data, separators=(",", ":")).replace("</", "<\\/")
+
+
+SLIP_JS = """
+(()=>{const A=JSON.parse(document.getElementById('slip-alts').textContent),P=x=>Math.round(x*100)+'%',
+O=p=>{const o=1/Math.max(p,1e-6);return o<10?o.toFixed(2):o<100?o.toFixed(1):Math.round(o).toLocaleString('en')};
+function total(card){let t=1,n=0;card.querySelectorAll('.leg').forEach(l=>{t*=+l.dataset.p;n++});
+const f=card.querySelector('.slipfoot');if(!f)return;const b=f.querySelector('b'),o=f.querySelectorAll('b')[1];
+b.textContent=P(t);o.textContent='@'+O(t);b.className=t>=0.8?'good':'';
+let w=f.querySelector('.warn');if(card.classList.contains('sl-safe')&&t<0.8){if(!w){w=document.createElement('span');w.className='sub warn';f.appendChild(w)}w.textContent='Below 80% now: that swap makes this slip riskier than the safe rule allows.'}else if(w)w.remove()}
+document.querySelectorAll('.leg .swap').forEach(btn=>btn.onclick=e=>{e.preventDefault();
+const leg=btn.closest('.leg'),card=btn.closest('.slip'),list=(A[leg.dataset.id]||[]);
+if(!list.length)return;let i=list.findIndex(a=>a.label===leg.dataset.label);i=(i+1)%list.length;
+const a=list[i];leg.dataset.label=a.label;leg.dataset.p=a.p;leg.querySelector('.pl').textContent=a.label;
+leg.querySelector('.pp').firstChild.textContent=P(a.p);leg.querySelector('.po').textContent='@'+O(a.p);total(card)})})();
+"""
+
+
 def _slips(slips):
     if not slips:
         return "<div class='rows'><div class='empty'>No fixtures to build a slip from.</div></div>"
@@ -473,7 +506,9 @@ def _slips(slips):
     js = ("<script>document.querySelectorAll('#slipmode a').forEach(a=>a.onclick=e=>{e.preventDefault();"
           "document.querySelectorAll('#slipmode a').forEach(x=>x.classList.toggle('on',x===a));"
           "document.getElementById('slips').dataset.m=a.dataset.m})</script>")
-    return tog + "<div class='livegrid' id='slips' data-m='safe'>" + cards + "</div>" + js
+    return (tog + "<div class='livegrid' id='slips' data-m='safe'>" + cards + "</div>"
+            "<p class='note' style='margin-top:6px'>🔄 on any leg swaps that play for the next one the brain likes in the same game, and the slip's chance and odds update on the spot.</p>"
+            + js)
 
 
 def _bold(m):
@@ -674,4 +709,5 @@ def render(board: dict, links: dict, refresh: int = 0, leagues=None) -> str:
 weighted by how well each has predicted lately; in-play Markov chain; live data from ESPN's public scoreboard.
 Probabilities, not promises. Click any match for its full dashboard (exact-score grid, scorers, VAR, cards, corners, HT/FT, handicaps).</p>
 </div></div><div class="tip"></div><script id="live-data" type="application/json">{live_data(board)}</script>
+<script id="slip-alts" type="application/json">{slip_alts_json(board)}</script><script>{SLIP_JS}</script>
 <script>{JS.replace('__REFRESH__', str(int(refresh)))}</script><script>{LIVE_ENGINE}{FEED_JS}{BOARD_LIVE}</script></body></html>"""
