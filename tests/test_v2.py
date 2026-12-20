@@ -152,16 +152,22 @@ def test_botola_history_respects_rate_limit(tmp_path, monkeypatch):
     assert any("rate limit" in m for m in logs)
 
 
-def test_next_delay_cadence():
+def test_autopilot_only_runs_in_the_game_window():
     from datetime import datetime, timedelta, timezone
     from football_ai.board import next_delay
+    from football_ai.gate import is_open
     now = datetime(2026, 12, 19, 12, tzinfo=timezone.utc)
-    up = lambda h: {"kickoff": (now + timedelta(hours=h)).isoformat()}
+    at = lambda h: {"kickoff": (now + timedelta(hours=h)).isoformat()}
     assert next_delay({"live": [{}], "upcoming": []}, now) == 300
-    assert next_delay({"live": [], "upcoming": [up(0.2)]}, now) == 300
-    assert 600 <= next_delay({"live": [], "upcoming": [up(2)]}, now) <= 1800
-    assert next_delay({"live": [], "upcoming": [up(30)]}, now) == 3 * 3600
-    assert next_delay({"live": [], "upcoming": []}, now) == 3 * 3600
+    assert next_delay({"live": [], "upcoming": [at(1.2)]}, now) == 300         # 72 min before kick-off: on
+    assert next_delay({"live": [], "upcoming": [at(1.3)]}, now) == 0           # 78 min: still asleep
+    assert next_delay({"live": [], "upcoming": [at(30)], "finished": []}, now) == 0
+    assert next_delay({"live": [], "upcoming": [], "finished": [at(-2)]}, now) == 300   # result still settling
+    assert next_delay({"live": [], "upcoming": [], "finished": [at(-3)]}, now) == 0
+    ev = lambda h, st: [(now + timedelta(hours=h), st)]
+    assert is_open(ev(1.2, "pre"), now) and not is_open(ev(1.3, "pre"), now)
+    assert is_open(ev(-1, "in"), now) and is_open(ev(-2, "post"), now) and not is_open(ev(-3, "post"), now)
+    assert not is_open([], now)
 
 
 def test_bold_call_only_against_the_table():

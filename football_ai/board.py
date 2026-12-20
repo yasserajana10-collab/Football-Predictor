@@ -670,21 +670,21 @@ def _track(t):
             f"<div class='lg' style='margin:14px 0 6px'>Learning journal</div><ul class='sub' style='margin:0;padding-left:18px'>{journal}</ul></div></div>")
 
 
+LEAD_SECONDS = 75 * 60       # the autopilot wakes this long before a kick-off...
+SETTLE_SECONDS = 150 * 60    # ...and sleeps again once the last result has settled
+
+
 def next_delay(board: dict, now: datetime | None = None) -> int:
-    """Seconds until the autopilot should rebuild: fast while matches are live or about to start, slow otherwise."""
+    """Seconds until the autopilot rebuilds, or 0 = stop (nothing is on, it will be woken 75 min before the next game)."""
     now = now or datetime.now(timezone.utc)
     if board["live"]:
         return 300
-    ahead = [(datetime.fromisoformat(m["kickoff"]) - now).total_seconds() for m in board["upcoming"]]
-    ahead = [a for a in ahead if a > -3600]
-    if not ahead:
-        return 3 * 3600
-    soon = min(ahead)
-    if soon < 20 * 60:
+    secs = lambda m: (datetime.fromisoformat(m["kickoff"]) - now).total_seconds()
+    if any(secs(m) <= LEAD_SECONDS for m in board["upcoming"]):
         return 300
-    if soon < 3 * 3600:
-        return int(max(600, min(1800, soon - 10 * 60)))
-    return int(min(3 * 3600, soon - 15 * 60))
+    if any(-secs(m) < SETTLE_SECONDS for m in board.get("finished", [])):
+        return 300
+    return 0
 
 
 def live_data(board: dict) -> str:

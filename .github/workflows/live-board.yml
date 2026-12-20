@@ -2,9 +2,8 @@ name: Live board
 
 on:
   schedule:
-    - cron: "*/10 11-23 * * 5,6,0,1"   # match windows (UTC), Fri-Mon: every 10 minutes
-    - cron: "17 */3 * * *"              # rest of the week: every 3 hours, keeps learning
-  workflow_dispatch:                    # "Run workflow" button
+    - cron: "*/10 10-22 * * *"          # only wakes the 3-second gate below; the board itself runs 75 min before games
+  workflow_dispatch:                    # "Run workflow" button (always builds once)
 
 permissions:
   contents: read
@@ -12,7 +11,29 @@ permissions:
   id-token: write
 
 jobs:
+  # The gate costs seconds: is any game within 75 minutes of kick-off, being played, or still settling?
+  # If not, nothing else runs, so nothing is spent while no football is on.
+  gate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    outputs:
+      open: ${{ steps.gate.outputs.open }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: football_ai/gate.py
+          sparse-checkout-cone-mode: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - id: gate
+        run: |
+          mkdir -p /tmp/g/football_ai && cp football_ai/gate.py /tmp/g/football_ai/ && touch /tmp/g/football_ai/__init__.py
+          cd /tmp/g && python -m football_ai.gate
+
   build:
+    needs: gate
+    if: needs.gate.outputs.open == 'true' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     concurrency:                        # one build at a time; the brain's memory is shared between runs
@@ -75,13 +96,14 @@ jobs:
       - id: deployment
         uses: actions/deploy-pages@v4
 
-  # Autopilot: GitHub's cron is best-effort and can skip runs for hours, so every run books the next one.
-  # Fast (5 min) while matches are live, slower between match days. Stop it with the repo variable AUTOPILOT=off.
+  # Autopilot: GitHub's cron is best-effort, so inside the game window every run books the next one (5 min).
+  # The board reports delay 0 when nothing is on, and the chain simply ends until the gate wakes it again.
+  # Stop it with the repo variable AUTOPILOT=off.
   next:
     needs: [build, deploy]
-    if: always() && github.ref == 'refs/heads/main' && vars.AUTOPILOT != 'off'
+    if: always() && needs.build.result != 'skipped' && needs.build.outputs.delay != '0' && github.ref == 'refs/heads/main' && vars.AUTOPILOT != 'off'
     runs-on: ubuntu-latest
-    timeout-minutes: 200
+    timeout-minutes: 15
     concurrency:                        # a newer run takes over the booking, so there is only ever one chain
       group: autopilot
       cancel-in-progress: true

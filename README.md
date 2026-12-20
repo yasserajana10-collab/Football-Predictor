@@ -76,6 +76,16 @@ A winner pick is only ~52% reliable (every model, and the bookmakers, sit at 50�
 - **What the study of 19 Dec showed**: the brain is calibrated (predicted 43/24/32 vs actual 44/26/31 home/draw/away over 3,437 matches), so a 9/17 day is variance, not a bug. Boosting draws or goals gave no gain, so nothing was force-fitted to one weekend.
 - Live track record (bankers and slips) is on the board and graded with every result.
 
+## ⏱️ When the board runs (and when it doesn't)
+
+The board only works around games, so nothing is spent while no football is on:
+
+- A 3-second **gate** (`python -m football_ai.gate`) wakes every 10 minutes between 10:00 and 22:00 UTC and asks ESPN and TheSportsDB one question: is any game within **75 minutes of kick-off**, being played, or still settling (up to 2.5 h after kick-off)?
+- No: it stops there. No install, no build, no deploy.
+- Yes: the full board builds and then re-books itself every 5 minutes until the last result is in. When nothing is left the board reports "delay 0" and the chain ends until the gate wakes it again.
+- The "Run workflow" button always builds once. Kill switch: set the repo variable `AUTOPILOT=off`.
+- If every feed is down the gate says "open" rather than silently stopping the brain.
+
 ## Commands
 | command | what it does |
 |---|---|
