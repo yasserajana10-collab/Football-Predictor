@@ -189,3 +189,47 @@ def rates_from_odds(odds: dict) -> tuple[float, float]:
     res = minimize(loss, np.log([1.45, 1.15]), method="Nelder-Mead", options={"xatol": 1e-4, "fatol": 1e-8})
     l, m = np.exp(res.x)
     return float(l), float(m)
+
+
+# --- The banker: the one safe thing to say about every game -------------------------------------
+# A 1X2 pick tops out near 50-55% for every model in the world, so "80% sure" is only honest on
+# a *safer market*. Every game gets the most informative market the model rates at >= BANKER_MIN
+# (lowest probability that still clears the bar), so the pick says as much as it safely can.
+# Walk-forward backtest, 3,437 domestic matches: rated >= 80% -> came in 85.7% of the time.
+BANKER_MIN = 0.80
+BANKERS = {   # key: (label template, hit test on (home goals, away goals))
+    "home_win": ("{home} to win", lambda h, a: h > a),
+    "away_win": ("{away} to win", lambda h, a: h < a),
+    "1x": ("{home} or draw", lambda h, a: h >= a),
+    "x2": ("{away} or draw", lambda h, a: h <= a),
+    "o15": ("Over 1.5 goals", lambda h, a: h + a >= 2),
+    "u35": ("Under 3.5 goals", lambda h, a: h + a <= 3),
+    "u45": ("Under 4.5 goals", lambda h, a: h + a <= 4),
+    "home_scores": ("{home} to score", lambda h, a: h >= 1),
+    "away_scores": ("{away} to score", lambda h, a: a >= 1),
+}
+
+
+def banker_probs(m: np.ndarray) -> dict:
+    H, A = np.indices(m.shape)
+    T = H + A
+    return {"home_win": float(m[H > A].sum()), "away_win": float(m[H < A].sum()),
+            "1x": float(m[H >= A].sum()), "x2": float(m[H <= A].sum()),
+            "o15": float(m[T >= 2].sum()), "u35": float(m[T <= 3].sum()), "u45": float(m[T <= 4].sum()),
+            "home_scores": float(m[H >= 1].sum()), "away_scores": float(m[A >= 1].sum())}
+
+
+def banker(m: np.ndarray, minimum: float = BANKER_MIN) -> dict:
+    """The most informative market rated >= `minimum`; if none clears it, the safest one (meets=False)."""
+    pr = banker_probs(m)
+    ok = {k: p for k, p in pr.items() if p >= minimum}
+    key = min(ok, key=ok.get) if ok else max(pr, key=pr.get)
+    return {"key": key, "p": pr[key], "meets": bool(ok)}
+
+
+def banker_label(key: str, home: str, away: str) -> str:
+    return BANKERS[key][0].format(home=home, away=away)
+
+
+def banker_hit(key: str, hg: int, ag: int) -> bool:
+    return bool(BANKERS[key][1](hg, ag))

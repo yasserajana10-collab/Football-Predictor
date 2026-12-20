@@ -189,3 +189,31 @@ def test_same_match_logged_once_and_graded_once():
     assert not b.log_prediction(snap("2026-12-20"))     # same match, the other source's date
     assert b.log_prediction(snap("2027-04-02"))          # the return fixture months later is a new match
     assert len(b.state.predictions) == 2
+
+
+def test_banker_is_the_most_informative_market_above_80():
+    m = mk.score_matrix(2.6, 0.5, 0.0)                    # a big favourite
+    pr = mk.banker_probs(m)
+    b = mk.banker(m)
+    assert b["meets"] and b["p"] >= 0.80
+    assert b["p"] == min(p for p in pr.values() if p >= 0.80)   # lowest probability that still clears the bar
+    even = mk.banker(mk.score_matrix(1.3, 1.2, -0.05))    # a coin-flip game: no 1X2 pick reaches 80%, a safer market does
+    assert even["meets"] and even["key"] in ("o15", "u35", "u45", "home_scores", "away_scores", "1x", "x2")
+    assert mk.banker_hit("1x", 1, 1) and not mk.banker_hit("1x", 0, 1) and mk.banker_hit("u45", 2, 2)
+
+
+def test_banker_below_bar_is_flagged_not_hidden():
+    m = np.zeros((7, 7)); m[1, 1] = 0.5; m[0, 0] = 0.25; m[2, 3] = 0.25   # nothing is 80% safe except trivial ones
+    b = mk.banker(m, minimum=1.01)
+    assert not b["meets"] and b["key"] in mk.BANKERS
+
+
+def test_bet_slip_takes_the_five_safest_games_per_day():
+    from football_ai.board import build_slips
+    mk_ = lambda i, day, p: {"id": i, "home": f"H{i}", "away": f"A{i}", "league_name": "X", "kickoff": f"{day}T{10 + i:02d}:00:00+00:00",
+                             "banker": {"label": "Under 4.5 goals", "p": p}}
+    up = [mk_(i, "2026-12-20", 0.80 + i / 100) for i in range(7)] + [mk_(9, "2026-12-21", 0.9)]
+    s = build_slips(up)
+    assert [len(x["legs"]) for x in s] == [5, 1]
+    assert min(l["p"] for l in s[0]["legs"]) == pytest.approx(0.82)    # the two weakest were left out
+    assert s[0]["prob"] == pytest.approx(np.prod([0.82, 0.83, 0.84, 0.85, 0.86]))

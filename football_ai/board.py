@@ -8,6 +8,7 @@ from datetime import datetime, timezone
 import numpy as np
 
 from . import live as lv
+from . import markets as mk
 from .data import LEAGUES
 
 E = html.escape
@@ -74,7 +75,7 @@ def build(brain, matches, log_predictions: bool = True) -> dict:
                                  "var": p["incidents"]["var"]["any_overturn"],
                                  "penalty": p["incidents"]["penalty"]["any"],
                                  "trust": p["components"]["weights"], "pre_result": p["result"],
-                                 "pre_score": p["pick_score"][0], "bold": p.get("bold"), "_pred": p, "_live": False})
+                                 "pre_score": p["pick_score"][0], "bold": p.get("bold"), "banker": p["banker"], "_pred": p, "_live": False})
             elif m.state == "post":
                 pre = _logged(brain, home, away)
                 hg, ag = m.home_goals, m.away_goals
@@ -86,6 +87,10 @@ def build(brain, matches, log_predictions: bool = True) -> dict:
                     entry.update(pre_result=pre["p"], pick=pick, correct=pick == outcome,
                                  top_score=pre["top_score"], exact_hit=pre["top_score"] == f"{hg}-{ag}",
                                  bold=pre.get("bold"))
+                    if pre.get("banker"):
+                        bk = pre["banker"]
+                        entry["banker"] = {"label": mk.banker_label(bk["key"], home, away), "p": bk["p"],
+                                           "hit": mk.banker_hit(bk["key"], hg, ag)}
                 finished.append(entry)
         except Exception as exc:  # one bad match must never take the board down
             problems.append(f"{home} v {away}: {exc}")
@@ -93,7 +98,24 @@ def build(brain, matches, log_predictions: bool = True) -> dict:
         brain.state.save(brain.state_path)
     return {"generated": datetime.now(timezone.utc).isoformat(timespec="seconds"),
             "live": live, "upcoming": upcoming, "finished": finished[::-1], "problems": problems,
+            "slips": build_slips(upcoming),
             "track": track_record(brain)}
+
+
+def build_slips(upcoming: list, size: int = 5, days: int = 3) -> list[dict]:
+    """One slip per day: the `size` games whose banker is the safest. Probabilities multiply (independent games)."""
+    by_day = {}
+    for m in upcoming:
+        by_day.setdefault(m["kickoff"][:10], []).append(m)
+    out = []
+    for day in sorted(by_day)[:days]:
+        top = sorted(by_day[day], key=lambda m: -m["banker"]["p"])[:size]
+        legs = [{"id": m["id"], "home": m["home"], "away": m["away"], "league_name": m["league_name"],
+                 "kickoff": m["kickoff"], "label": m["banker"]["label"], "p": m["banker"]["p"]}
+                for m in sorted(top, key=lambda m: m["kickoff"])]
+        out.append({"day": day, "legs": legs, "games": len(by_day[day]),
+                    "prob": float(np.prod([l["p"] for l in legs]))})
+    return out
 
 
 def _market(odds):
@@ -127,6 +149,17 @@ def track_record(brain) -> dict:
     bold = [p for p in graded if p.get("bold")]
     if bold:
         out["bold"] = {"n": len(bold), "hits": sum(p["outcome"] == p["bold"] for p in bold)}
+    bk = [p for p in graded if "banker_hit" in p]
+    if bk:
+        out["banker"] = {"n": len(bk), "hits": sum(p["banker_hit"] for p in bk),
+                         "expected": float(np.mean([p["banker"]["p"] for p in bk]))}
+        days = {}
+        for p in bk:
+            days.setdefault(p["date"], []).append(p)
+        slips = [sorted(v, key=lambda p: -p["banker"]["p"])[:5] for v in days.values() if len(v) >= 5]
+        if slips:
+            out["slips"] = {"n": len(slips), "all": sum(all(p["banker_hit"] for p in v) for v in slips),
+                            "legs": sum(p["banker_hit"] for v in slips for p in v), "of": 5 * len(slips)}
     # Model vs bookmakers on the same matches: the honest test of "can it beat the market?"
     vs = [p for p in graded if p.get("market") and p.get("p_model")]
     if vs:
@@ -171,7 +204,9 @@ h2{font-size:12px;letter-spacing:.14em;text-transform:uppercase;color:var(--text
 @media (prefers-reduced-motion:reduce){.pulse{animation:none}}
 .livegrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(380px,100%),1fr));gap:14px}
 .card{background:var(--surface-1);border:1px solid var(--line);border-radius:16px;padding:16px 18px;display:block}
-.ask{margin-top:12px;color:#1f6feb;font-weight:600;font-size:14px}.card.done{opacity:.85}.bold{color:#e8590c}.card.done .js-min{color:var(--text-secondary)}
+.ask{margin-top:12px;color:#1f6feb;font-weight:600;font-size:14px}.card.done{opacity:.85}.bold{color:#e8590c}.bank{color:#1a7f37;font-size:13px}.bank.low{color:var(--text-secondary)}
+.leg{display:grid;grid-template-columns:3em minmax(0,1fr) 3em;gap:8px;padding:7px 0;border-top:1px solid var(--line);align-items:baseline}.leg .n{text-align:right;font-weight:700}
+.slipfoot{margin-top:10px;padding-top:10px;border-top:2px solid var(--line)}.slipfoot b{font-size:20px}.slipfoot .sub{display:block;font-size:13px;margin-top:2px}.card.done .js-min{color:var(--text-secondary)}
 .card:hover{border-color:var(--text-secondary)}
 .lg{font-size:11px;letter-spacing:.1em;text-transform:uppercase;color:var(--text-secondary)}
 .minute{color:var(--live);font-weight:700;font-variant-numeric:tabular-nums}
@@ -317,13 +352,37 @@ def _upcoming(rows, links):
             top = m["pick_score"]
             out.append(f"""<a class="row" href="{links[m['id']]}" data-league="{m['league']}" data-id="{E(m['id'])}">
 <span data-utc="{m['kickoff']}" class="sub">{m['kickoff'][11:16]}</span>
-<span class="teams"><div>{E(m['home'])}</div><div>{E(m['away'])}</div><small>{E(m['league_name'])} · predicted <b>{top[0]}</b> ({pct(top[1])}){_mkt(m)}{_bold(m)}<br><span class="js-live"></span></small></span>
+<span class="teams"><div>{E(m['home'])}</div><div>{E(m['away'])}</div><small>{E(m['league_name'])} · predicted <b>{top[0]}</b> ({pct(top[1])}){_mkt(m)}{_bold(m)}{_banker(m)}<br><span class="js-live"></span></small></span>
 <span class="js-bar">{_bar3(m['result'], m['home'], m['away'])}</span>
 <span class="n">{m['xg']['home']:.2f}<small>{m['xg']['away']:.2f}</small></span>
 <span class="n opt">{pct(m['over25'])}</span><span class="n opt">{pct(m['btts'])}</span><span class="sub">›</span></a>""")
         out.append("</div>")
     out.append("</div>")
     return "".join(out)
+
+
+def _banker(m):
+    b = m["banker"]
+    tip = ("The safest useful thing to say about this game. Backtest: picks rated 80%+ came in 86% of the time. "
+           "A winner pick is only ~52% reliable, so this is a safer market."
+           if b["meets"] else "No market reaches 80% for this game: this is the safest one available.")
+    return (f"<br><span class='bank{'' if b['meets'] else ' low'}' data-tip='{tip}'>🎯 Banker: <b>{E(b['label'])}</b> {pct(b['p'])}"
+            f"{'' if b['meets'] else ' (under 80%)'}</span>")
+
+
+def _slips(slips):
+    if not slips:
+        return "<div class='rows'><div class='empty'>No fixtures to build a slip from.</div></div>"
+    cards = []
+    for s in slips:
+        legs = "".join(f"<div class='leg'><span class='sub' data-utc='{l['kickoff']}'>{l['kickoff'][11:16]}</span>"
+                       f"<span><b>{E(l['label'])}</b><small class='sub'> · {E(l['home'])} v {E(l['away'])}</small></span>"
+                       f"<span class='n'>{pct(l['p'])}</span></div>" for l in s["legs"])
+        short = f" Only {len(s['legs'])} games that day." if len(s["legs"]) < 5 else ""
+        cards.append(f"<div class='card slip'><div class='lg' style='margin-bottom:8px'>🎟️ Bet slip · <span data-utc='{s['day']}T12:00:00+00:00' data-fmt='day'>{s['day']}</span></div>"
+                     f"{legs}<div class='slipfoot'>All {len(s['legs'])} land: <b>{pct(s['prob'])}</b>"
+                     f"<span class='sub'>{short} Each leg is the safest market in its game (best of {s['games']}).</span></div></div>")
+    return "<div class='livegrid'>" + "".join(cards) + "</div>"
 
 
 def _bold(m):
@@ -354,6 +413,10 @@ def _finished(rows):
                        + (" <span class='badge ok'>exact score!</span>" if m.get("exact_hit") else "")
                        + (" <span class='badge'>🔥 bold</span>" if m.get("bold") else ""))
             said = f"<div class='sub' style='margin-top:6px'>Model said: {E(pick_name)} {pct(m['pre_result'][m['pick']])} · predicted {m['top_score']}</div>"
+            if m.get("banker"):
+                bk = m["banker"]
+                said += (f"<div class='sub'>🎯 Banker: {E(bk['label'])} {pct(bk['p'])} "
+                         f"<span class='badge {'ok' if bk['hit'] else 'no'}'>{'✓' if bk['hit'] else '✗'}</span></div>")
         else:
             verdict, said = "<span class='badge'>no pre-match log</span>", ""
         cards.append(f"""<div class="card" data-league="{m['league']}"><div style="display:flex;justify-content:space-between">
@@ -423,6 +486,14 @@ def _bold_kpi(t):
             f"<span class='sub'>live so far · backtest: brain 42%, table 30% (130 calls)</span></div>")
 
 
+def _banker_kpi(t):
+    b, sl = t.get("banker"), t.get("slips")
+    live = f"{b['hits']}/{b['n']}" if b else "—"
+    slip = (f" · slips: {sl['all']}/{sl['n']} fully landed, {sl['legs']}/{sl['of']} legs" if sl else "")
+    return (f"<div class='kpi'><small class='sub'>🎯 Bankers (safest pick per game)</small><b>{live}</b>"
+            f"<span class='sub'>live so far{slip} · backtest: 86% (3,437 games)</span></div>")
+
+
 def _track(t):
     bt = (t.get("backtest") or {}).get("blend") or {}
     base = (t.get("backtest") or {}).get("base") or {}
@@ -435,7 +506,7 @@ def _track(t):
             f"<span class='sub'>baseline {pct(base.get('accuracy', 0), 1) if base else '—'} · {bt.get('n', 0)} matches</span></div>"
             f"<div class='kpi'><small class='sub'>Brain v{t.get('brain_version', 1)} · most trusted expert</small>"
             f"<b>{pct(t['top_trust'])}</b><span class='sub'>{E(t['top_expert'])} · draw corr {t['rho_offset']:+.3f}</span></div>"
-            + _bold_kpi(t) + "</div>")
+            + _bold_kpi(t) + _banker_kpi(t) + "</div>")
     kpis += _vs_market(t) + _trust(t)
     journal = "".join(f"<li>{E(j)}</li>" for j in t.get("journal", []))
     return (kpis + "<div class='two'><div class='card'><div class='lg' style='margin-bottom:8px'>Is it honest? Calibration</div>"
@@ -501,6 +572,8 @@ def render(board: dict, links: dict, refresh: int = 0, leagues=None) -> str:
 <div class="chips"><div class="nav"><a class="on" href="index.html">Live board</a><a href="teams.html">Team stats</a>{ANALYST_LINK}</div>
 <span style="width:10px"></span>{chips}<button class="chip" id="theme">Light / dark</button></div></div>
 <h2><span class="pulse"></span>Live now · <span id="livecount">{len(live)}</span></h2>{live_html}
+<h2>🎟️ Daily bet slips</h2>{_slips(board.get('slips', []))}
+<p class="note" style="margin-top:6px">Five safe legs per day. Even at ~86% each, all five landing is only about <b>one day in two</b> (backtest: 55%, 4.4 of 5 legs on average). Educational, not betting advice.</p>
 <h2>Coming up · {len(board['upcoming'])}</h2>{_upcoming(board['upcoming'], links)}
 <h2>Results · was the brain right?</h2>{_finished(board['finished'])}
 <h2>Track record</h2>{_track(board['track'])}

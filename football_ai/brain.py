@@ -457,7 +457,20 @@ class Brain:
             out["season"] = {}
         out["confidence"] = self._confidence(out)
         out["bold"] = self.bold_call(home, away, res)
+        out["banker"] = self.banker(home, away, r["lam"], r["mu"], r["rho"])
         return out
+
+    def banker_min(self) -> float:
+        """80% by default. If the live bankers (30+ graded) hit less than 80%, demand more next time."""
+        g = [p for p in self.state.predictions if p.get("graded") and not p.get("duplicate") and "banker_hit" in p]
+        if len(g) >= 30 and np.mean([p["banker_hit"] for p in g]) < mk.BANKER_MIN:
+            return 0.85
+        return mk.BANKER_MIN
+
+    def banker(self, home: str, away: str, lam: float, mu: float, rho: float) -> dict:
+        b = mk.banker(mk.score_matrix(lam, mu, rho), self.banker_min())
+        b["label"] = mk.banker_label(b["key"], home, away)
+        return b
 
     def bold_call(self, home: str, away: str, result: dict) -> dict | None:
         """The brain backs the team the league table says is worse (by BOLD_GAP points per game or more).
@@ -550,6 +563,8 @@ class Brain:
         bold = self.bold_call(home, away, pb)
         if bold:
             snap["bold"] = bold["side"]
+        b = mk.banker(mk.score_matrix(r["lam"], r["mu"], r["rho"]), self.banker_min())
+        snap["banker"] = {"key": b["key"], "p": b["p"], "meets": b["meets"]}
         return snap
 
     def grade(self) -> list[dict]:
@@ -587,6 +602,8 @@ class Brain:
                      rps=rps(p["p"], o), logloss=logloss(p["p"], o), brier=brier(p["p"], o),
                      correct=max(p["p"], key=p["p"].get) == o, exact_hit=p["top_score"] == f"{hg}-{ag}",
                      o25_brier=(p["p_over25"] - (1.0 if hg + ag >= 3 else 0.0)) ** 2)
+            if p.get("banker"):
+                p["banker_hit"] = mk.banker_hit(p["banker"]["key"], hg, ag)
             pe = p.get("p_experts") or {k: p[f"p_{k}"] for k in ("dc", "elo") if f"p_{k}" in p}
             blend_ll = logloss(p["p"], o)
             # Hedge update with forgetting. Experts that couldn't price this match take the blend's
