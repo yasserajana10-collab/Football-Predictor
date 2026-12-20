@@ -258,6 +258,12 @@ def banker_hit(key: str, hg: int, ag: int) -> bool:
     return bool(BANKERS[key][1](hg, ag))
 
 
+def call_prob(m: np.ndarray, key: str) -> float:
+    """Chance a market lands under a final-score matrix (pre-match or in-play)."""
+    n = m.shape[0]
+    return float(sum(m[h, a] for h in range(n) for a in range(m.shape[1]) if banker_hit(key, h, a)))
+
+
 def safest(m: np.ndarray) -> dict:
     """The single safest market in the game (used for the 80% slip)."""
     pr = {k: p for k, p in banker_probs(m).items() if k in SAFE_KEYS}

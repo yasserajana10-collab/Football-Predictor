@@ -42,6 +42,10 @@ def build(brain, matches, log_predictions: bool = True) -> dict:
         rosters = pdm.prefetch([m for m in matches if m.state == "pre"])
     except Exception:       # player data is a bonus; the board must never depend on it
         rosters = {}
+    try:
+        lineups = pdm.prefetch_lineups([m for m in matches if m.state == "pre"])
+    except Exception:
+        lineups = {}
     for m in matches:
         home, away = canon(brain, m, "home", m.league), canon(brain, m, "away", m.league)
         if home not in known or away not in known:
@@ -68,18 +72,20 @@ def build(brain, matches, log_predictions: bool = True) -> dict:
                              "btts": p["btts"]["yes"], "remaining_xg": p["remaining_xg"],
                              "pre_result": pre["p"] if pre else None, "stats": m.stats,
                              "pre_score": pre["top_score"] if pre else None,
-                             "incidents": [vars(i) for i in m.incidents], "_pred": p, "_live": True})
+                             "incidents": [vars(i) for i in m.incidents], "call": live_call(brain, pre, p.get("matrix"), home, away),
+                             "_pred": p, "_live": True})
             elif m.state == "pre":
                 p = brain.predict(home, away, m.neutral, odds=m.odds, date=m.kickoff)
                 lam_, mu_ = p["expected_goals"]["home"], p["expected_goals"]["away"]
-                th = pdm.player_table(rosters.get((m.league, m.home_id), []), lam_, mu_)
-                ta = pdm.player_table(rosters.get((m.league, m.away_id), []), mu_, lam_)
+                lu = lineups.get(m.id) or {}
+                th = pdm.player_table(rosters.get((m.league, m.home_id), []), lam_, mu_, lu.get("home"))
+                ta = pdm.player_table(rosters.get((m.league, m.away_id), []), mu_, lam_, lu.get("away"))
                 if th or ta:
                     p["scorers"] = {"home": th or p["scorers"]["home"], "away": ta or p["scorers"]["away"]}
                 players, special = _player_picks(home, away, th, ta), _special(p, home, away, th, ta)
                 snap_ = brain._snapshot(home, away, m.league, m.kickoff.date(), odds=m.odds, neutral=m.neutral)
                 if snap_ and players:
-                    snap_["players"] = players
+                    snap_["players"] = {**players, "lineups": bool(lu)}
                     snap_["special"] = {k: special[k] for k in ("label", "p", "side", "player") if k in special}
                 if log_predictions:
                     brain.log_prediction(snap_)
@@ -95,7 +101,7 @@ def build(brain, matches, log_predictions: bool = True) -> dict:
                                  "win": snap_["win"],
                                  "play": {"label": mk.banker_label(snap_["play"]["key"], home, away), "p": snap_["play"]["p"]},
                                  "exact": snap_["exact"], "market_score": snap_.get("market_score"), "alts": play_alternatives(p["matrix"], home, away, th, ta),
-                                 "players": players, "special": special,
+                                 "players": players, "special": special, "lineups": bool(lu),
                                  "_pred": p, "_live": False})
             elif m.state == "post":
                 pre = _logged(brain, home, away)
@@ -115,10 +121,10 @@ def build(brain, matches, log_predictions: bool = True) -> dict:
                     entry.update(pre_result=pre["p"], pick=pick, correct=pick == outcome,
                                  top_score=pre["top_score"], exact_hit=pre["top_score"] == f"{hg}-{ag}",
                                  bold=pre.get("bold"))
-                    if pre.get("banker"):
-                        bk = pre["banker"]
+                    bk = brain.call_of(pre)
+                    if bk:
                         entry["banker"] = {"label": mk.banker_label(bk["key"], home, away), "p": bk["p"],
-                                           "hit": mk.banker_hit(bk["key"], hg, ag)}
+                                           "hit": mk.banker_hit(bk["key"], hg, ag), "rebuilt": bool(bk.get("rebuilt"))}
                 finished.append(entry)
         except Exception as exc:  # one bad match must never take the board down
             problems.append(f"{home} v {away}: {exc}")
@@ -128,6 +134,19 @@ def build(brain, matches, log_predictions: bool = True) -> dict:
             "live": live, "upcoming": upcoming, "finished": finished[::-1], "problems": problems,
             "slips": build_slips(upcoming),
             "track": track_record(brain)}
+
+
+def live_call(brain, pre: dict | None, matrix, home: str, away: str) -> dict | None:
+    """The one call for a game in play: the pre-match call and how it stands now. A game nobody
+    logged before kick-off gets an in-play call from the live score matrix instead."""
+    if matrix is None:
+        return None
+    c = brain.call_of(pre)
+    if c:
+        now = mk.call_prob(matrix, c["key"])
+        return {"label": mk.banker_label(c["key"], home, away), "p": c["p"], "now": now, "pre": True}
+    b = mk.banker(matrix, brain.banker_min())
+    return {"label": mk.banker_label(b["key"], home, away), "p": b["p"], "now": b["p"], "pre": False}
 
 
 SLIP_TARGET = 0.80
@@ -278,6 +297,12 @@ def track_record(brain) -> dict:
     if bk:
         out["banker"] = {"n": len(bk), "hits": sum(p["banker_hit"] for p in bk),
                          "expected": float(np.mean([p["banker"]["p"] for p in bk]))}
+    miss = [p for p in graded if not p["correct"]]
+    if graded:
+        conf = lambda L: float(np.mean([max(p["p"].values()) for p in L])) if L else 0.0
+        out["misses"] = {"n": len(miss), "draws": sum(p["outcome"] == "draw" for p in miss),
+                         "upsets": sum(p["outcome"] != "draw" and p["p"][p["outcome"]] < 0.30 for p in miss),
+                         "conf_miss": conf(miss), "conf_hit": conf([p for p in graded if p["correct"]])}
     sf = [p for p in graded if "safe_hit" in p]
     days = {}
     for p in sf:
@@ -486,7 +511,7 @@ def _live_card(m, link):
 <div style="display:flex;justify-content:space-between"><span class="lg">{E(m['league_name'])}</span>
 <span class="minute js-min">● {E(m['status'] or str(int(m['minute'])) + "'")}</span></div>
 <div class="sb"><div class="t">{E(m['home'])}</div><div class="s js-score">{m['score'][0]}–{m['score'][1]}</div><div class="t a">{E(m['away'])}</div></div>
-<div class="js-bar">{_bar3(r, m['home'], m['away'])}</div>{pre}
+<div class="js-bar">{_bar3(r, m['home'], m['away'])}</div>{pre}{_live_call(m)}
 <div class="kv"><div><small>Next goal home · away</small><b class="js-ng"><span style="color:var(--home)">●</span> {pct(ng['home'])} · <span style="color:var(--away)">●</span> {pct(ng['away'])}</b></div>
 <div><small>Goal next 10'</small><b class="js-g10">{pct(m['goal_next_10'])}</b></div><div class="js-over">{over_txt.replace("<div>", "").replace("</div>", "")}</div></div>
 <div class="sub js-pred" style="margin-top:10px">Predicted final: {scores}</div>
@@ -508,7 +533,7 @@ def _upcoming(rows, links):
             top = m["pick_score"]
             out.append(f"""<a class="row" href="{links[m['id']]}" data-league="{m['league']}" data-id="{E(m['id'])}">
 <span data-utc="{m['kickoff']}" class="sub">{m['kickoff'][11:16]}</span>
-<span class="teams"><div>{E(m['home'])}</div><div>{E(m['away'])}</div><small>{E(m['league_name'])} · predicted <b>{top[0]}</b> ({pct(top[1])}){_own(m)}{_mkt(m)}{_bold(m)}{_banker(m)}{_players(m)}<br><span class="js-live"></span></small></span>
+<span class="teams"><div>{E(m['home'])}</div><div>{E(m['away'])}</div><small>{E(m['league_name'])} · predicted <b>{top[0]}</b> ({pct(top[1])}){_own(m)}{_banker(m)}{_mkt(m)}{_bold(m)}{_players(m)}<br><span class="js-live"></span></small></span>
 <span class="js-bar">{_bar3(m['result'], m['home'], m['away'])}</span>
 <span class="n">{m['xg']['home']:.2f}<small>{m['xg']['away']:.2f}</small></span>
 <span class="n opt">{pct(m['over25'])}</span><span class="n opt">{pct(m['btts'])}</span><span class="sub">›</span></a>""")
@@ -537,7 +562,9 @@ def _players(m):
     if pl:
         sc = " · ".join(f"{E(x['name'])} {pct(x['p'])}" for x in pl["scorers"])
         cd = " · ".join(f"{E(x['name'])} {pct(x['p'])}" for x in pl["cards"])
-        out += (f"<br><span class='sub' data-tip='Share of his team's attack this season × chance he plays × the match model's goals'>⚽ {sc}</span>"
+        xi = (" <span class='bank' data-tip='Confirmed starting lineups are out: starters count fully, the bench 30%, the rest zero'>"
+              "✅ confirmed XI</span>") if m.get("lineups") else ""
+        out += (f"<br><span class='sub' data-tip='Share of his team's attack this season × chance he plays × the match model's goals'>⚽ {sc}</span>{xi}"
                 f"<br><span class='sub' data-tip='His yellow cards per game this season, pulled toward his position average'>🟨 {cd}</span>")
     return out
 
@@ -547,8 +574,23 @@ def _banker(m):
     tip = ("The safest useful thing to say about this game. Backtest: picks rated 80%+ came in 86% of the time. "
            "A winner pick is only ~52% reliable, so this is a safer market."
            if b["meets"] else "No market reaches 80% for this game: this is the safest one available.")
-    return (f"<br><span class='bank{'' if b['meets'] else ' low'}' data-tip='{tip}'>🎯 Banker: <b>{E(b['label'])}</b> {pct(b['p'])}"
-            f"{'' if b['meets'] else ' (under 80%)'}</span>")
+    return (f"<br><span class='bank{'' if b['meets'] else ' low'}' data-tip='{tip}'>🎯 The Call: <b>{E(b['label'])}</b> {pct(b['p'])}"
+            f" · fair odds {mk.fair_odds(b['p']):.2f}{'' if b['meets'] else ' (under 80%)'}</span>")
+
+
+def _live_call(m):
+    c = m.get("call")
+    if not c:
+        return ""
+    if c["now"] >= 0.995:
+        state = "<span class='badge ok'>✓ landed</span>"
+    elif c["now"] <= 0.005:
+        state = "<span class='badge no'>✗ gone</span>"
+    else:
+        state = f"now <b>{pct(c['now'])}</b>"
+    said = f"pre-match {pct(c['p'])} → " if c["pre"] else "in-play call · "
+    return (f"<div class='bank' style='margin-top:8px' data-tip='One call per game, made before kick-off and tracked live'>"
+            f"🎯 The Call: <b>{E(c['label'])}</b> · {said}{state}</div>")
 
 
 MODES = {"safe": "Safe", "mixed": "Mixed plays", "risky": "Risky", "special": "Special"}
@@ -645,8 +687,9 @@ def _finished(rows):
             said = f"<div class='sub' style='margin-top:6px'>Model said: {E(pick_name)} {pct(m['pre_result'][m['pick']])} · predicted {m['top_score']}</div>"
             if m.get("banker"):
                 bk = m["banker"]
-                said += (f"<div class='sub'>🎯 Banker: {E(bk['label'])} {pct(bk['p'])} "
-                         f"<span class='badge {'ok' if bk['hit'] else 'no'}'>{'✓' if bk['hit'] else '✗'}</span></div>")
+                tip = " data-tip='Rebuilt from the xG it logged before kick-off (logged before the call existed)'" if bk.get("rebuilt") else ""
+                said += (f"<div class='bank' style='margin-top:4px'{tip}>🎯 The Call: <b>{E(bk['label'])}</b> {pct(bk['p'])} "
+                         f"<span class='badge {'ok' if bk['hit'] else 'no'}'>{'✓ landed' if bk['hit'] else '✗ missed'}</span></div>")
         else:
             verdict, said = "<span class='badge'>no pre-match log</span>", ""
         cards.append(f"""<div class="card" data-league="{m['league']}"><div style="display:flex;justify-content:space-between">
@@ -740,9 +783,40 @@ def _banker_kpi(t):
     b = t.get("banker")
     live = f"{b['hits']}/{b['n']}" if b else "—"
     f = lambda x: f"{x['all']}/{x['n']} slips ({x['legs']}/{x['of']} legs)" if x else "none graded yet"
-    return (f"<div class='kpi'><small class='sub'>🎯 Bankers · 🎟️ slips landed</small><b>{live}</b>"
-            f"<span class='sub'>bankers (backtest 86%)<br>🛡️ safe {f(t.get('slips'))} · backtest 90%<br>"
+    rate = f" ({pct(b['hits'] / b['n'])}, said {pct(b['expected'])})" if b else ""
+    return (f"<div class='kpi'><small class='sub'>🎯 The Call · 🎟️ slips landed</small><b>{live}</b>"
+            f"<span class='sub'>calls landed{rate} · backtest 86%<br>🛡️ safe {f(t.get('slips'))} · backtest 90%<br>"
             f"🎲 mixed {f(t.get('mixed'))} · backtest 12%<br>🔥 risky {f(t.get('risky'))} · backtest ~1%</span></div>")
+
+
+def _lessons(t):
+    m, b = t.get("misses"), t.get("banker")
+    if not m:
+        return ""
+    live = (f"<li>Of its <b>{m['n']}</b> wrong winner picks, <b>{m['draws']}</b> were draws and <b>{m['upsets']}</b> were upsets "
+            f"(a side it gave under 30%). It was {pct(m['conf_miss'])} sure on misses vs {pct(m['conf_hit'])} on hits, so "
+            "the misses were mostly the close games, not overconfidence.</li>")
+    call = (f"<li>A winner pick is a coin-flip-plus. <b>The Call</b> (one safe market per game) landed {b['hits']}/{b['n']} "
+            f"({pct(b['hits'] / b['n'])}): that is why every game now gets one.</li>") if b else ""
+    return ("<div class='card' style='margin-top:14px'><div class='lg' style='margin-bottom:8px'>🧠 What the misses taught it</div>"
+            f"<ul class='sub' style='margin:0;padding-left:18px;line-height:1.7'>{live}{call}"
+            "<li><b>Player picks were overconfident.</b> Cards it rated 40-60% happened 21% of the time; top scorer picks said 24%, "
+            "landed 18%. Retuned on 6,218 team-games: now said 21% / landed 22% for scorers, 19% / 19% for cards.</li>"
+            "<li><b>Lineups matter most for players.</b> Inside the last 90 minutes it reads the confirmed XI: top scorer pick "
+            "18% → 22%, top card pick 15% → 19%.</li>"
+            "<li><b>It now logs its final pre-kick-off view</b> (it used to freeze a day-old one), so every call, slip and player "
+            "pick gets graded.</li>"
+            "<li><b>Tried and rejected</b> (no gain on 3,437 past games): lineup strength for the result, rest days, extra draw "
+            "boosts, form tweaks, league goal scaling, per-market recalibration. The match model is already honest "
+            "(said 43/24/32 home/draw/away, happened 44/26/31), so it keeps what works.</li></ul></div>")
+
+
+def record_json(brain) -> str:
+    """Every graded pre-match prediction, for studying the misses later."""
+    keep = ("date", "league", "home", "away", "p", "top_score", "result", "outcome", "correct", "exact_hit", "lam", "mu",
+            "banker", "banker_hit", "players", "players_hit", "special", "special_hit", "market", "made_at", "first_made_at")
+    rows = [{k: p[k] for k in keep if k in p} for p in brain.state.predictions if p.get("graded") and not p.get("duplicate")]
+    return json.dumps(rows, default=float)
 
 
 def _track(t):
@@ -758,7 +832,7 @@ def _track(t):
             f"<div class='kpi'><small class='sub'>Brain v{t.get('brain_version', 1)} · most trusted expert</small>"
             f"<b>{pct(t['top_trust'])}</b><span class='sub'>{E(t['top_expert'])} · draw corr {t['rho_offset']:+.3f}</span></div>"
             + _bold_kpi(t) + _banker_kpi(t) + _own_kpi(t) + _players_kpi(t) + "</div>")
-    kpis += _vs_market(t) + _trust(t)
+    kpis += _lessons(t) + _vs_market(t) + _trust(t)
     journal = "".join(f"<li>{E(j)}</li>" for j in t.get("journal", []))
     return (kpis + "<div class='two'><div class='card'><div class='lg' style='margin-bottom:8px'>Is it honest? Calibration</div>"
             + _calibration_svg(t.get("calibration")) + "</div><div class='card'><div class='lg' style='margin-bottom:8px'>"

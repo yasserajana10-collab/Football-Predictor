@@ -468,6 +468,17 @@ class Brain:
             return 0.85
         return mk.BANKER_MIN
 
+    def call_of(self, snap: dict | None) -> dict | None:
+        """The one call for a logged game: its banker, or (older logs) rebuilt from the xG it logged pre-match."""
+        if not snap:
+            return None
+        if snap.get("banker"):
+            return snap["banker"]
+        if snap.get("lam") and snap.get("mu"):
+            b = mk.banker(mk.score_matrix(snap["lam"], snap["mu"], snap.get("rho", -0.05)), mk.BANKER_MIN)
+            return {"key": b["key"], "p": b["p"], "meets": b["meets"], "rebuilt": True}
+        return None
+
     def banker(self, home: str, away: str, lam: float, mu: float, rho: float) -> dict:
         b = mk.banker(mk.score_matrix(lam, mu, rho), self.banker_min())
         b["label"] = mk.banker_label(b["key"], home, away)
@@ -556,7 +567,7 @@ class Brain:
             a = self.supremacy_adjust(home, away, neutral, date)
             lm, mm = lm * math.exp(a), mm * math.exp(-a)
         snap = {"id": f"{date}|{home}|{away}", "league": league, "date": str(date)[:10], "home": home,
-                "away": away, "lam": r["lam"], "mu": r["mu"], "p": pb, "p_experts": p_exp,
+                "away": away, "lam": r["lam"], "mu": r["mu"], "rho": r["rho"], "p": pb, "p_experts": p_exp,
                 "p_model": probs(lm, mm, r["rho"])[0], "p_over25": o25, "top_score": top, "mode_score": mode,
                 "weights": r["weights"], "cross_league": r["cross_league"], "made_at": datetime.now().isoformat(timespec="seconds"), "graded": False}
         if odds:
@@ -594,6 +605,12 @@ class Brain:
                     q["duplicate"] = True
                 else:
                     done.append(k)
+        for q in st.predictions:    # graded before the call existed: rebuild it from the xG logged pre-match
+            if q["graded"] and not q.get("duplicate") and "banker_hit" not in q and q.get("result"):
+                call = self.call_of(q)
+                if call:
+                    hg_, ag_ = map(int, q["result"].split("-"))
+                    q.update(banker=call, banker_hit=mk.banker_hit(call["key"], hg_, ag_))
         for p in st.predictions:
             if p["graded"]:
                 continue
@@ -613,8 +630,10 @@ class Brain:
                      rps=rps(p["p"], o), logloss=logloss(p["p"], o), brier=brier(p["p"], o),
                      correct=max(p["p"], key=p["p"].get) == o, exact_hit=p["top_score"] == f"{hg}-{ag}",
                      o25_brier=(p["p_over25"] - (1.0 if hg + ag >= 3 else 0.0)) ** 2)
-            if p.get("banker"):
-                p["banker_hit"] = mk.banker_hit(p["banker"]["key"], hg, ag)
+            call = self.call_of(p)
+            if call:
+                p["banker"] = call
+                p["banker_hit"] = mk.banker_hit(call["key"], hg, ag)
             if p.get("safe"):
                 p["safe_hit"] = mk.banker_hit(p["safe"]["key"], hg, ag)
             if p.get("win"):
@@ -653,8 +672,14 @@ class Brain:
         if not snap:
             return False
         day = pd.Timestamp(snap["date"])
-        for p in self.state.predictions:
+        for i, p in enumerate(self.state.predictions):
             if (p["home"], p["away"]) == (snap["home"], snap["away"]) and abs((pd.Timestamp(p["date"]) - day).days) <= 3:
+                if not p.get("graded"):
+                    # Until kick-off the newest view wins (lineups, fresh odds, the call). The first version froze
+                    # the earliest snapshot, often a day old, so the call/slip/player fields never got logged.
+                    # (date and id stay as first logged, so grading still finds the result the way it did before)
+                    self.state.predictions[i] = {**p, **snap, "date": p["date"], "id": p.get("id", snap.get("id")),
+                                                 "first_made_at": p.get("first_made_at", p.get("made_at"))}
                 return False
         self.state.predictions.append(snap)
         return True

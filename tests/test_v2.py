@@ -264,3 +264,74 @@ def test_player_table_scorers_and_cards():
     assert abs(lam - 2.0 * 0.97) < 1e-6                 # the players share exactly the team's expected goals
     assert pdm.player_table([], 2.0, 1.0) == []
     assert pdm.same_player("Bukayo Saka", "B. Saka") and not pdm.same_player("Bukayo Saka", "Martin Odegaard")
+
+
+def _roster():
+    mk_ = lambda n, pos, apps, goals, sot, yel: {"id": n, "name": n, "pos": pos, "apps": apps, "subs": 0, "goals": goals,
+                                                "shots": sot * 2, "sot": sot, "yellow": yel, "red": 0, "injured": False}
+    return [mk_("Striker", "F", 15, 10, 30, 1), mk_("Rested", "F", 15, 9, 28, 2), mk_("Mid", "M", 15, 2, 8, 9),
+            mk_("Back", "D", 15, 0, 2, 6), mk_("Keeper", "G", 15, 0, 0, 0)]
+
+
+def test_confirmed_lineup_decides_who_can_score():
+    from football_ai import playerdata as pdm
+    lineup = {"xi": ["Striker", "Mid", "Back", "Keeper", "New"], "bench": ["Rested"],
+              "players": [{"id": "New", "name": "New Signing", "pos": "F", "starter": True}]}
+    before = {r["name"]: r for r in pdm.player_table(_roster(), 2.0, 1.0)}
+    after = {r["name"]: r for r in pdm.player_table(_roster(), 2.0, 1.0, lineup)}
+    assert after["Rested"]["availability"] == pdm.BENCH and after["Rested"]["anytime"] < before["Rested"]["anytime"]
+    assert after["Striker"]["starting"] and not after["Rested"]["starting"] and before["Striker"]["starting"] is None
+    assert after["New Signing"]["anytime"] > 0                  # a starter missing from the season roster still counts
+    lam = sum(-__import__("math").log(1 - r["anytime"]) for r in after.values())
+    assert abs(lam - 2.0 * 0.97) < 1e-6
+
+
+def test_card_rates_are_shrunk_hard_after_the_overconfidence_study():
+    from football_ai import playerdata as pdm
+    t = {r["name"]: r for r in pdm.player_table(_roster(), 2.0, 1.0)}
+    # 9 yellows in 15 games is 60% raw; the backtest showed such players get booked ~21% of the time
+    assert 0.15 < t["Mid"]["yellow"] < 0.30
+
+
+def test_parse_lineup_waits_for_starters():
+    from football_ai import playerdata as pdm
+    assert pdm.parse_lineup({"rosters": [{"homeAway": "home", "roster": []}]}) == {}
+    raw = {"rosters": [{"homeAway": s, "roster": [{"athlete": {"id": f"{s}{i}", "displayName": f"P{i}"}, "starter": i < 11,
+                                                   "position": {"abbreviation": "F"}} for i in range(18)]} for s in ("home", "away")]}
+    lu = pdm.parse_lineup(raw)
+    assert len(lu["home"]["xi"]) == 11 and len(lu["away"]["bench"]) == 7
+
+
+def test_ungraded_prediction_is_refreshed_until_kickoff():
+    b = Brain.__new__(Brain)
+    b.state = BrainState()
+    snap = lambda made, banker=None: {"home": "A", "away": "B", "date": "2026-12-20", "made_at": made, "graded": False,
+                                      "p": {"home": .5, "draw": .3, "away": .2}, **({"banker": banker} if banker else {})}
+    assert b.log_prediction(snap("2026-12-19T10:00"))
+    assert not b.log_prediction(snap("2026-12-20T14:00", {"key": "o15", "p": .82, "meets": True}))
+    (p,) = b.state.predictions
+    assert p["banker"]["key"] == "o15" and p["made_at"] == "2026-12-20T14:00" and p["first_made_at"] == "2026-12-19T10:00"
+    p["graded"] = True
+    b.log_prediction(snap("2026-12-20T16:00"))
+    assert b.state.predictions[0]["made_at"] == "2026-12-20T14:00"   # graded games are never rewritten
+
+
+def test_every_game_gets_a_call_even_old_logs():
+    b = Brain.__new__(Brain)
+    b.state = BrainState()
+    c = b.call_of({"lam": 1.9, "mu": 0.8, "rho": -0.05})
+    assert c["rebuilt"] and c["p"] >= 0.80
+    m = mk.score_matrix(1.9, 0.8, -0.05)
+    assert abs(mk.call_prob(m, c["key"]) - c["p"]) < 1e-9
+    assert b.call_of({"banker": {"key": "u35", "p": .8, "meets": True}})["key"] == "u35" and b.call_of(None) is None
+
+
+def test_live_call_tracks_the_pre_match_call():
+    from football_ai import board as bd
+    b = Brain.__new__(Brain)
+    b.state = BrainState()
+    already = np.zeros((11, 11)); already[2, 1] = 1.0            # 2-1 with the game nearly over
+    c = bd.live_call(b, {"banker": {"key": "o15", "p": .81, "meets": True}}, already, "A", "B")
+    assert c["pre"] and c["now"] >= 0.995
+    fresh = bd.live_call(b, None, mk.score_matrix(1.5, 1.1, -0.05), "A", "B")
+    assert not fresh["pre"] and fresh["label"]

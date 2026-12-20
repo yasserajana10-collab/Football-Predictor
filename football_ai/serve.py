@@ -129,4 +129,5 @@ def snapshot(brain, leagues, out_dir: Path, days_back: int = 2, days_ahead: int 
             (out_dir / name).write_text(page)
     (out_dir / "index.html").write_text(bd.render(engine.board, links, refresh=refresh))
     (out_dir / "teams.html").write_text(teamstats.render(brain, TEAM_LEAGUES))
+    (out_dir / "record.json").write_text(bd.record_json(brain))
     return out_dir / "index.html", engine.board

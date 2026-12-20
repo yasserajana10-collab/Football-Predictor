@@ -63,9 +63,9 @@ error decides about a quarter of all matches. The best models and the betting ma
 about 50–55% of the time and the exact score 12–15%. What a good model *can* be is **calibrated**: when it
 says 70%, it happens 7 times in 10. The board's calibration chart checks exactly that on 1,700+ matches.
 
-## 🎯 Bankers and daily bet slips
+## 🎯 The Call and daily bet slips
 
-A winner pick is only ~52% reliable (every model, and the bookmakers, sit at 50–55%), so "at least 80% sure" is only honest on a **safer market**. Every game gets one *banker*: the most informative market the brain rates at 80% or more (a win, double chance, over 1.5, under 3.5 / 4.5, or a team to score). If nothing clears 80% it says so instead of faking it. The bar rises to 85% by itself if the live bankers (30+ graded) ever hit under 80%.
+A winner pick is only ~52% reliable (every model, and the bookmakers, sit at 50–55%), so "at least 80% sure" is only honest on a **safer market**. Every game gets exactly one **🎯 The Call**: the most informative market the brain rates at 80% or more (a win, double chance, over 1.5, under 3.5 / 4.5, or a team to score). If nothing clears 80% it says so instead of faking it. The bar rises to 85% by itself if the live bankers (30+ graded) ever hit under 80%.
 
 - **Backtest** (walk-forward, 3,437 domestic matches): bankers rated 80%+ came in **85.7%**, every game covered.
 - **Three daily slips, pick one on the board** (every leg and slip shows its fair odds, 1 ÷ probability, no bookmaker margin):
@@ -74,14 +74,33 @@ A winner pick is only ~52% reliable (every model, and the bookmakers, sit at 50�
   - 🔥 **Risky**: bold thinking. The brain's against-the-table calls first (max 2), the surest winners, and one exact score as the last leg. Exact-score picks hit 12% in backtest, so the whole slip is a long shot.
 - **Exact scores are the brain's own study, never the market's.** The score grid comes from the five experts (Dixon-Coles and Elo, per league and Europe-wide, plus a shots-based rating); bookmaker prices are not in the blend (`MARKET_IN_BLEND = False`). Studied on 3,437 unseen matches: the grid is calibrated cell by cell, re-fitting it or fattening its tails gave no gain, and the pick rule (favourite's most likely score, draw only in near coin-flips) hits **12.3%**, level with always picking the single likeliest cell, but with coherent winners. Where ESPN carries odds, the board shows the score the bookmaker prices would imply next to the brain's, and the track record counts who hit more.
 - **What the study of 19 Dec showed**: the brain is calibrated (predicted 43/24/32 vs actual 44/26/31 home/draw/away over 3,437 matches), so a 9/17 day is variance, not a bug. Boosting draws or goals gave no gain, so nothing was force-fitted to one weekend.
-- Live track record (bankers and slips) is on the board and graded with every result.
+- **One call on every game, in every state.** Upcoming: the call with its fair odds. Live: the pre-match call and its chance *now* from the in-play model (✓ landed / ✗ gone as soon as the score decides it); a game nobody logged before kick-off gets an in-play call. Finished: graded ✓ / ✗. Games logged before the call existed get it rebuilt from the xG they logged pre-match (no hindsight), so the record starts with ~95 graded calls: **87% landed**.
+- **Logging fix**: the brain used to freeze its *first* snapshot of a game (often a day early), so the newer fields (call, slips, players) never got logged or graded. It now keeps refreshing the snapshot until kick-off and grades the final pre-match view.
+- Live track record (calls and slips) is on the board and graded with every result. `record.json` on the site has every graded prediction, for studying the misses.
+
+### 🧠 What the misses taught it (Dec 20 study)
+
+- **Winner-pick misses**: most are draws (a draw is almost never the single likeliest result, so a winner pick can't call it), the rest close games: the brain was 47% sure on its misses vs 54% on its hits. That's why The Call exists.
+- **Tried on 3,437 unseen games and rejected (no gain)**: lineup strength / rotation for the result and goals, rest days and short rest, extra draw shaping, league goal scaling, team form and home-advantage residuals, per-market call recalibration. The match model is already calibrated, so nothing was force-fitted.
+- **Player picks were the real weak spot** (see below) and got fixed.
 
 ## ⚽🟨 Player predictions and the ⭐ special
 
-For every upcoming game the board lists the 3 likeliest scorers and the 2 likeliest yellow cards, from each player's own season numbers (ESPN's roster feed): his share of the team's attack (half real goals, half shot-based xG), how likely he is to play (starts and sub appearances, injured = 0) and the match model's expected goals; cards come from his yellows per game pulled toward his position's norm. The match page shows the full player table with a yellow-card column.
+For every upcoming game the board lists the 3 likeliest scorers and the 2 likeliest yellow cards, from each player's own season numbers (ESPN's roster feed): his share of the team's attack (35% real goals, 65% shot-based xG, plus a position prior), how likely he is to play (starts and sub appearances, injured = 0) and the match model's expected goals; cards come from his yellows per game pulled hard toward his position's norm. The match page shows the full player table with a yellow-card column.
+
+- **Confirmed lineups**: inside the last 90 minutes the board reads ESPN's match lineup. Starters count fully, the bench 30%, everyone else zero (✅ confirmed XI on the board).
+- **Backtest** (rebuilt from 3,504 ESPN match sheets, top-5 leagues 2024-26: 6,218 team-games, tuned on the first half, tested on the second):
+
+  | | scorers: top pick said → landed | log loss | cards: top pick said → landed | log loss |
+  |---|---|---|---|---|
+  | first version | 24% → 18% (overconfident) | 0.1722 | 23% → 15% (overconfident) | 0.2520 |
+  | retuned | 19% → 18% | 0.1655 | 17% → 16% | 0.2464 |
+  | retuned + confirmed lineup | **21% → 22%** | **0.1490** | **19% → 19%** | **0.2222** |
+
+  Cards it used to rate 40-60% happened only 21% of the time; card rates are now pulled 50 games toward measured position norms (was 6).
 
 - ⭐ **Special**: a player to score **and** his team to win. It backs the side the brain likes (against the table when it has a bold call, marked 🔥), so it is the bold, winner-plus-player call. It is also a fourth slip type with its own odds; the 🔄 swap button can also swap a leg to "player to score" or "player yellow card".
-- These player numbers have **no historical backtest** (the feed only gives this season's totals). They are graded live instead: the track record shows how many picked scorers and cards actually happened against what the brain expected, so you can see whether to trust them.
+- They are also graded live: the track record shows how many picked scorers and cards actually happened against what the brain expected.
 
 ## 🌍 African club cups
 
