@@ -357,7 +357,7 @@ def main(argv=None):
               "red_card", "yellow_cards", "corners"):
         p.add_argument(f"--{k.replace('_', '-')}", type=float, dest=k)
     p = sub.add_parser("teams"); p.add_argument("--league")
-    BOARD = "en.1,de.1,es.1,it.1,ucl,mar.1"
+    BOARD = "en.1,de.1,es.1,it.1,ucl,mar.1,cafcl,cafcc"
     p = sub.add_parser("sync", help="pull recent results from the live feed (top 5 + cups + extra leagues) and learn")
     p.add_argument("--since", help="YYYY-MM-DD (default: day after the last known result)")
     p.add_argument("--only", default="en.1,de.1,es.1,it.1,fr.1", help="top-5 leagues to gap-fill")

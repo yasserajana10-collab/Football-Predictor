@@ -13,7 +13,8 @@ from .data import LEAGUES
 
 E = html.escape
 LEAGUE_SHORT = {"en.1": "Premier League", "de.1": "Bundesliga", "es.1": "La Liga", "it.1": "Serie A", "fr.1": "Ligue 1",
-                "ucl": "Champions League", "uel": "Europa League", "uecl": "Conference League", "mar.1": "Botola Pro"}
+                "ucl": "Champions League", "uel": "Europa League", "uecl": "Conference League", "mar.1": "Botola Pro",
+                "cafcl": "CAF Champions League", "cafcc": "CAF Confederation Cup"}
 
 
 def _logged(brain, home, away):

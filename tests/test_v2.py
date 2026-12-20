@@ -239,3 +239,12 @@ def test_market_score_is_only_a_comparison():
     s = mk.market_score({"home": 0.62, "draw": 0.22, "away": 0.16}, -0.05)
     a, b = map(int, s.split("-"))
     assert a > b                                            # a heavy favourite is priced to win
+
+
+def test_african_cups_are_cross_league_competitions():
+    from football_ai import feeds
+    from football_ai.brain import EUROPE
+    from football_ai.gate import CODES
+    assert feeds.ESPN_CODES["cafcl"] == "caf.champions" and feeds.ESPN_CODES["cafcc"] == "caf.confed"
+    assert set(feeds.AFRICA) <= set(EUROPE)               # same logic as the European cups
+    assert "caf.champions" in CODES and "caf.confed" in CODES

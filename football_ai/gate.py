@@ -14,7 +14,7 @@ from datetime import datetime, timedelta, timezone
 LEAD_MIN = 75      # start this long before kick-off (line-ups are out by then)
 SETTLE_MIN = 150   # keep going until this long after kick-off so the full-time result is picked up
 ESPN = "https://site.api.espn.com/apis/site/v2/sports/soccer/{code}/scoreboard?dates={d}"
-CODES = ("eng.1", "ger.1", "esp.1", "ita.1", "uefa.champions")
+CODES = ("eng.1", "ger.1", "esp.1", "ita.1", "uefa.champions", "caf.champions", "caf.confed")
 TSDB = "https://www.thesportsdb.com/api/v1/json/123/eventsday.php?d={d}&l=4520"   # Botola Pro
 TSDB_LIVE = {"1H", "HT", "2H", "ET", "P", "LIVE"}
 TSDB_DONE = {"FT", "AET", "PEN", "AP", "Match Finished"}

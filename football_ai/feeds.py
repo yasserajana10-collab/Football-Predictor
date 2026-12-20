@@ -16,9 +16,12 @@ ESPN = "https://site.api.espn.com/apis/site/v2/sports/soccer/{code}/scoreboard"
 ESPN_CODES = {"en.1": "eng.1", "de.1": "ger.1", "es.1": "esp.1", "it.1": "ita.1", "fr.1": "fra.1",
               # European cups and the domestic leagues of regular UCL sides (they link league strengths)
               "ucl": "uefa.champions", "uel": "uefa.europa", "uecl": "uefa.europa.conf",
-              "pt.1": "por.1", "nl.1": "ned.1", "be.1": "bel.1", "sco.1": "sco.1", "tr.1": "tur.1"}
+              "pt.1": "por.1", "nl.1": "ned.1", "be.1": "bel.1", "sco.1": "sco.1", "tr.1": "tur.1",
+              # African club cups (CAF): they link Botola and Egyptian/South African/Algerian clubs
+              "cafcl": "caf.champions", "cafcc": "caf.confed"}
 TOP5 = ("en.1", "de.1", "es.1", "it.1", "fr.1")
 EUROPE = ("ucl", "uel", "uecl")
+AFRICA = ("cafcl", "cafcc")
 OTHER_DOMESTIC = ("pt.1", "nl.1", "be.1", "sco.1", "tr.1")
 
 # ESPN display names that our name matcher can't work out on its own -> a query the brain resolves

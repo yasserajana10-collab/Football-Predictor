@@ -85,7 +85,7 @@ def sync_world(brain, full: bool = False, log=print) -> dict:
         for m in ms:
             canon(brain, m, "home", lg); canon(brain, m, "away", lg)
 
-    order = list(feeds.OTHER_DOMESTIC) + list(feeds.EUROPE)
+    order = list(feeds.OTHER_DOMESTIC) + list(feeds.EUROPE) + list(feeds.AFRICA)
     ms_all = [m for lg, ms in _fetch(order, month_list, fresh) for m in ms]
     try:
         from . import botola

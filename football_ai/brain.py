@@ -47,7 +47,8 @@ EUROPE_EXPERTS = ("gdc", "gelo", "gxg")
 # Performance expert: target = half real goals, half shot-based expected goals (walk-forward tested).
 # Goals per shot on target / per off-target shot, fitted on 10,301 feed matches.
 XG_GOAL_SHARE, XG_PER_SOT, XG_PER_OFF = 0.5, 0.317, 0.002
-EUROPE = ("ucl", "uel", "uecl")
+# Cross-league club cups: the European ones plus the African ones (same logic: no domestic table, global ratings)
+EUROPE = ("ucl", "uel", "uecl", "cafcl", "cafcc")
 TIER_ELO = {"en.1": 1500, "es.1": 1500, "de.1": 1500, "it.1": 1500, "fr.1": 1480, "pt.1": 1440, "nl.1": 1430,
             "be.1": 1400, "tr.1": 1400, "sco.1": 1370, "mar.1": 1340, "other": 1330}
 SQUADS = DATA_DIR / "squads.json"

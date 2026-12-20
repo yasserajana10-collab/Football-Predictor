@@ -76,6 +76,10 @@ A winner pick is only ~52% reliable (every model, and the bookmakers, sit at 50�
 - **What the study of 19 Dec showed**: the brain is calibrated (predicted 43/24/32 vs actual 44/26/31 home/draw/away over 3,437 matches), so a 9/17 day is variance, not a bug. Boosting draws or goals gave no gain, so nothing was force-fitted to one weekend.
 - Live track record (bankers and slips) is on the board and graded with every result.
 
+## 🌍 African club cups
+
+The CAF Champions League and CAF Confederation Cup are on the board, in the gate and in the brain (they use the same cross-league logic as the European cups: global ratings, no domestic table). Moroccan clubs such as Raja and Wydad are linked to their Botola Pro form, so a game like Al Ahly v Raja is priced from both. ESPN's CAF history only goes back to late November 2026, so these ratings are young and lean on league strength priors: treat them as less certain than the big-five predictions.
+
 ## ⏱️ When the board runs (and when it doesn't)
 
 The board only works around games, so nothing is spent while no football is on:
