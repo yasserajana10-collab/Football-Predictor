@@ -68,9 +68,10 @@ says 70%, it happens 7 times in 10. The board's calibration chart checks exactly
 A winner pick is only ~52% reliable (every model, and the bookmakers, sit at 50–55%), so "at least 80% sure" is only honest on a **safer market**. Every game gets one *banker*: the most informative market the brain rates at 80% or more (a win, double chance, over 1.5, under 3.5 / 4.5, or a team to score). If nothing clears 80% it says so instead of faking it. The bar rises to 85% by itself if the live bankers (30+ graded) ever hit under 80%.
 
 - **Backtest** (walk-forward, 3,437 domestic matches): bankers rated 80%+ came in **85.7%**, every game covered.
-- **Two daily slips, your choice on the board:**
-  - 🛡️ **Safe**: the whole slip is rated 80%+ to land. It takes the safest leg per game (about 95% each: Under 5.5 goals, Over 0.5, double chance) and adds legs only while the combined chance stays at 80%+, up to 5. Backtest over 362 days: **90%** of safe slips landed. Odds are tiny.
-  - 🔥 **Risky**: bold thinking. The brain's against-the-table calls first (max 2), then the surest winners, 5 legs. Backtest: only ~12% land, which is what the combined probability says, shown on the card.
+- **Three daily slips, pick one on the board** (every leg and slip shows its fair odds, 1 ÷ probability, no bookmaker margin):
+  - 🛡️ **Safe**: the whole slip is rated 80%+ to land. Safest leg per game (~95%: Under 5.5 goals, Over 0.5, double chance), legs added only while the combined chance stays 80%+, up to 5. Backtest, 362 days: **90%** landed. Tiny odds.
+  - 🎲 **Mixed plays**: each game's favourite headline play (win, over/under 2.5, both teams to score), top 5. Backtest: predicted 13%, landed 12.5%.
+  - 🔥 **Risky**: bold thinking. The brain's against-the-table calls first (max 2), the surest winners, and one exact score as the last leg. Exact-score picks hit 12% in backtest, so the whole slip is a long shot.
 - **What the study of 19 Dec showed**: the brain is calibrated (predicted 43/24/32 vs actual 44/26/31 home/draw/away over 3,437 matches), so a 9/17 day is variance, not a bug. Boosting draws or goals gave no gain, so nothing was force-fitted to one weekend.
 - Live track record (bankers and slips) is on the board and graded with every result.
 

@@ -217,8 +217,12 @@ def test_safe_slip_keeps_the_whole_slip_above_80():
     assert safe_slip([{"p": 0.7}]) == []                           # nothing honest to offer
 
 
-def test_risky_slip_puts_bold_calls_first():
-    from football_ai.board import risky_slip
-    items = [{"id": i, "p": 0.9 - i / 20} for i in range(6)] + [{"id": 9, "p": 0.4, "bold": True}]
-    legs = risky_slip(items)
+def test_risky_slip_puts_bold_calls_first_and_ends_with_an_exact_score():
+    from football_ai.board import risky_slip, mixed_slip, fair_odds
+    wins = [{"id": i, "p": 0.9 - i / 20} for i in range(6)] + [{"id": 9, "p": 0.4, "bold": True}]
+    exacts = [{"id": i, "p": 0.1 + i / 100} for i in (0, 1, 2, 3, 9)]
+    legs = risky_slip(wins, exacts)
     assert legs[0]["id"] == 9 and len(legs) == 5
+    assert len({l["id"] for l in legs}) == 5                 # the exact score comes from a different game
+    assert [l["p"] for l in mixed_slip([{"p": p} for p in (.5, .9, .6, .7, .8, .55)])] == [.9, .8, .7, .6, .55]
+    assert fair_odds(0.5) == "2.00" and fair_odds(0.01) == "100"

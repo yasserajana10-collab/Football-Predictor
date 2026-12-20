@@ -568,6 +568,10 @@ class Brain:
         snap["safe"] = mk.safest(mk.score_matrix(r["lam"], r["mu"], r["rho"]))
         side = bold["side"] if bold and bold.get("side") in ("home", "away") else max(("home", "away"), key=lambda k: pb[k])
         snap["win"] = {"side": side, "p": pb[side], "bold": bool(bold)}
+        mat = mk.score_matrix(r["lam"], r["mu"], r["rho"])
+        snap["play"] = mk.best_play(mat)
+        gh, ga = map(int, top.split("-"))
+        snap["exact"] = {"score": top, "p": float(mat[gh, ga])}
         return snap
 
     def grade(self) -> list[dict]:
@@ -611,6 +615,8 @@ class Brain:
                 p["safe_hit"] = mk.banker_hit(p["safe"]["key"], hg, ag)
             if p.get("win"):
                 p["win_hit"] = o == p["win"]["side"]
+            if p.get("play"):
+                p["play_hit"] = mk.banker_hit(p["play"]["key"], hg, ag)
             pe = p.get("p_experts") or {k: p[f"p_{k}"] for k in ("dc", "elo") if f"p_{k}" in p}
             blend_ll = logloss(p["p"], o)
             # Hedge update with forgetting. Experts that couldn't price this match take the blend's

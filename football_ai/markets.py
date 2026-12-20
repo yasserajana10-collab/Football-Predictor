@@ -208,9 +208,15 @@ BANKERS = {   # key: (label template, hit test on (home goals, away goals))
     "home_scores": ("{home} to score", lambda h, a: h >= 1),
     "away_scores": ("{away} to score", lambda h, a: a >= 1),
     # slip-only legs: too obvious to be a game's banker, but ~95% safe, which is what an 80% slip needs
+    "o25": ("Over 2.5 goals", lambda h, a: h + a >= 3),
+    "u25": ("Under 2.5 goals", lambda h, a: h + a <= 2),
+    "btts": ("Both teams to score", lambda h, a: h >= 1 and a >= 1),
+    "nobtts": ("Not both teams to score", lambda h, a: h == 0 or a == 0),
     "o05": ("Over 0.5 goals", lambda h, a: h + a >= 1),
     "u55": ("Under 5.5 goals", lambda h, a: h + a <= 5),
 }
+SAFE_KEYS = ("home_win", "away_win", "1x", "x2", "o15", "u35", "u45", "home_scores", "away_scores", "o05", "u55")
+PLAY_KEYS = ("home_win", "away_win", "o25", "u25", "btts", "nobtts")   # the headline plays for the mixed slip
 BANKER_KEYS = ("home_win", "away_win", "1x", "x2", "o15", "u35", "u45", "home_scores", "away_scores")
 
 
@@ -221,7 +227,9 @@ def banker_probs(m: np.ndarray) -> dict:
             "1x": float(m[H >= A].sum()), "x2": float(m[H <= A].sum()),
             "o15": float(m[T >= 2].sum()), "u35": float(m[T <= 3].sum()), "u45": float(m[T <= 4].sum()),
             "home_scores": float(m[H >= 1].sum()), "away_scores": float(m[A >= 1].sum()),
-            "o05": float(m[T >= 1].sum()), "u55": float(m[T <= 5].sum())}
+            "o05": float(m[T >= 1].sum()), "u55": float(m[T <= 5].sum()),
+            "o25": float(m[T >= 3].sum()), "u25": float(m[T <= 2].sum()),
+            "btts": float(m[(H >= 1) & (A >= 1)].sum()), "nobtts": float(1 - m[(H >= 1) & (A >= 1)].sum())}
 
 
 def banker(m: np.ndarray, minimum: float = BANKER_MIN) -> dict:
@@ -242,6 +250,13 @@ def banker_hit(key: str, hg: int, ag: int) -> bool:
 
 def safest(m: np.ndarray) -> dict:
     """The single safest market in the game (used for the 80% slip)."""
-    pr = banker_probs(m)
+    pr = {k: p for k, p in banker_probs(m).items() if k in SAFE_KEYS}
+    k = max(pr, key=pr.get)
+    return {"key": k, "p": pr[k]}
+
+
+def best_play(m: np.ndarray) -> dict:
+    """The headline play (win, over/under 2.5, both teams to score) the model likes most in this game."""
+    pr = {k: p for k, p in banker_probs(m).items() if k in PLAY_KEYS}
     k = max(pr, key=pr.get)
     return {"key": k, "p": pr[k]}
