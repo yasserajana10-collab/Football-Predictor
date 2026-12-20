@@ -9,6 +9,7 @@ import numpy as np
 
 from . import live as lv
 from . import markets as mk
+from . import playerdata as pdm
 from .data import LEAGUES
 
 E = html.escape
@@ -37,6 +38,10 @@ def build(brain, matches, log_predictions: bool = True) -> dict:
     from .world import canon
     live, upcoming, finished, problems = [], [], [], []
     known = set(brain.all_teams())
+    try:
+        rosters = pdm.prefetch([m for m in matches if m.state == "pre"])
+    except Exception:       # player data is a bonus; the board must never depend on it
+        rosters = {}
     for m in matches:
         home, away = canon(brain, m, "home", m.league), canon(brain, m, "away", m.league)
         if home not in known or away not in known:
@@ -66,7 +71,16 @@ def build(brain, matches, log_predictions: bool = True) -> dict:
                              "incidents": [vars(i) for i in m.incidents], "_pred": p, "_live": True})
             elif m.state == "pre":
                 p = brain.predict(home, away, m.neutral, odds=m.odds, date=m.kickoff)
+                lam_, mu_ = p["expected_goals"]["home"], p["expected_goals"]["away"]
+                th = pdm.player_table(rosters.get((m.league, m.home_id), []), lam_, mu_)
+                ta = pdm.player_table(rosters.get((m.league, m.away_id), []), mu_, lam_)
+                if th or ta:
+                    p["scorers"] = {"home": th or p["scorers"]["home"], "away": ta or p["scorers"]["away"]}
+                players, special = _player_picks(home, away, th, ta), _special(p, home, away, th, ta)
                 snap_ = brain._snapshot(home, away, m.league, m.kickoff.date(), odds=m.odds, neutral=m.neutral)
+                if snap_ and players:
+                    snap_["players"] = players
+                    snap_["special"] = {k: special[k] for k in ("label", "p", "side", "player") if k in special}
                 if log_predictions:
                     brain.log_prediction(snap_)
                 upcoming.append({**base, "result": p["result"], "xg": p["expected_goals"],
@@ -80,12 +94,20 @@ def build(brain, matches, log_predictions: bool = True) -> dict:
                                  "safe": {"label": mk.banker_label(snap_["safe"]["key"], home, away), "p": snap_["safe"]["p"]},
                                  "win": snap_["win"],
                                  "play": {"label": mk.banker_label(snap_["play"]["key"], home, away), "p": snap_["play"]["p"]},
-                                 "exact": snap_["exact"], "market_score": snap_.get("market_score"), "alts": play_alternatives(p["matrix"], home, away),
+                                 "exact": snap_["exact"], "market_score": snap_.get("market_score"), "alts": play_alternatives(p["matrix"], home, away, th, ta),
+                                 "players": players, "special": special,
                                  "_pred": p, "_live": False})
             elif m.state == "post":
                 pre = _logged(brain, home, away)
                 hg, ag = m.home_goals, m.away_goals
                 outcome = "home" if hg > ag else "draw" if hg == ag else "away"
+                if pre and pre.get("players") and "players_hit" not in pre and m.incidents:
+                    pre["players_hit"] = pdm.grade(pre["players"], m.incidents)
+                    sp = pre.get("special") or {}
+                    if sp.get("player"):
+                        pre["special_hit"] = bool(outcome == sp["side"] and any(
+                            pdm.same_player(sp["player"], i.player) for i in m.incidents
+                            if i.kind in ("goal", "penalty_goal") and i.player))
                 entry = {**base, "score": [hg, ag], "outcome": outcome,
                          "incidents": [vars(i) for i in m.incidents]}
                 if pre:
@@ -133,17 +155,28 @@ def risky_slip(wins: list, exacts: list, size: int = 5, max_bold: int = 2) -> li
     return legs + ex
 
 
+def special_slip(items: list, size: int = 5, max_bold: int = 2) -> list:
+    """Player + winner specials: the brain's against-the-table calls first, then the likeliest."""
+    bold = sorted([i for i in items if i.get("bold")], key=lambda i: -i["p"])[:max_bold]
+    rest = sorted([i for i in items if i not in bold], key=lambda i: -i["p"])
+    return (bold + rest)[:size]
+
+
 def mixed_slip(items: list, size: int = 5) -> list:
     """Different plays: each game offers its favourite headline play (win, over/under 2.5, both teams to score)."""
     return sorted(items, key=lambda i: -i["p"])[:size]
 
 
-def play_alternatives(matrix, home: str, away: str) -> list[dict]:
+def play_alternatives(matrix, home: str, away: str, th: list | None = None, ta: list | None = None) -> list[dict]:
     """Every play the slip could swap to for this game, safest first (the swap button cycles through them)."""
     alts = [{"label": mk.banker_label(k, home, away), "p": float(v), "safe": k in mk.SAFE_KEYS, "exact": False}
             for k, v in mk.banker_probs(matrix).items()]
     alts += [{"label": f"Exact score {sc}", "p": float(pr), "safe": False, "exact": True}
              for sc, pr in mk.top_scores(matrix, 3)]
+    for r in sorted([r for r in (th or []) + (ta or []) if not r["estimated"]], key=lambda r: -r["anytime"])[:3]:
+        alts.append({"label": f"{r['name']} to score", "p": float(r["anytime"]), "safe": False, "exact": False})
+    for r in sorted([r for r in (th or []) + (ta or []) if not r["estimated"]], key=lambda r: -r["yellow"])[:2]:
+        alts.append({"label": f"{r['name']} yellow card", "p": float(r["yellow"]), "safe": False, "exact": False})
     return sorted(alts, key=lambda a: -a["p"])
 
 
@@ -159,7 +192,8 @@ def _slip_items(m):
     return {"safe": {**base, "label": m["safe"]["label"], "p": m["safe"]["p"]},
             "mixed": {**base, "label": m["play"]["label"], "p": m["play"]["p"]},
             "win": {**base, "label": f"{team} to win", "p": w["p"], "bold": w["bold"]},
-            "exact": {**base, "label": f"Exact score {m['exact']['score']}", "p": m["exact"]["p"]}}
+            "exact": {**base, "label": f"Exact score {m['exact']['score']}", "p": m["exact"]["p"]},
+            "special": {**base, "label": m["special"]["label"], "p": m["special"]["p"], "bold": m["special"]["bold"]}}
 
 
 def build_slips(upcoming: list, size: int = 5, days: int = 3) -> list[dict]:
@@ -172,13 +206,41 @@ def build_slips(upcoming: list, size: int = 5, days: int = 3) -> list[dict]:
         it = [_slip_items(m) for m in by_day[day]]
         slips = {"safe": safe_slip([i["safe"] for i in it], size=size),
                  "mixed": mixed_slip([i["mixed"] for i in it], size),
-                 "risky": risky_slip([i["win"] for i in it], [i["exact"] for i in it], size)}
+                 "risky": risky_slip([i["win"] for i in it], [i["exact"] for i in it], size),
+                 "special": special_slip([i["special"] for i in it], size)}
         row = {"day": day, "games": len(it)}
         for k, legs in slips.items():
             row[k] = sorted(legs, key=lambda l: l["kickoff"])
             row[k + "_prob"] = float(np.prod([l["p"] for l in legs])) if legs else 0.0
         out.append(row)
     return out
+
+
+def _player_picks(home: str, away: str, th: list, ta: list) -> dict | None:
+    """Top 3 likely scorers and top 2 card risks across both sides (only players with real season numbers)."""
+    rows = [(r, "home", home) for r in th if not r["estimated"]] + [(r, "away", away) for r in ta if not r["estimated"]]
+    if not rows:
+        return None
+    sc = sorted(rows, key=lambda x: -x[0]["anytime"])[:3]
+    cd = sorted(rows, key=lambda x: -x[0]["yellow"])[:2]
+    f = lambda lst, k: [{"name": r["name"], "side": side, "team": team, "p": round(r[k], 4)} for r, side, team in lst]
+    return {"scorers": f(sc, "anytime"), "cards": f(cd, "yellow")}
+
+
+def _special(p: dict, home: str, away: str, th: list, ta: list) -> dict:
+    """The one special call: the side the brain backs (against the table if it can) plus the player most likely to score for it."""
+    res, bold = p["result"], p.get("bold")
+    side = bold["side"] if bold else ("home" if res["home"] >= res["away"] else "away")
+    team = home if side == "home" else away
+    m = p["matrix"]
+    scores = float(m[1:, :].sum() if side == "home" else m[:, 1:].sum())      # P(this side scores at least once)
+    win_given_score = min(1.0, res[side] / max(scores, 1e-9))
+    tab = [r for r in (th if side == "home" else ta) if not r["estimated"]]
+    if not tab:
+        return {"label": f"{team} to win", "p": float(res[side]), "bold": bool(bold), "side": side}
+    star = tab[0]
+    return {"label": f"{star['name']} to score and {team} to win", "p": float(star["anytime"] * win_given_score),
+            "bold": bool(bold), "side": side, "player": star["name"]}
 
 
 def _market(odds):
@@ -239,6 +301,16 @@ def track_record(brain) -> dict:
         out["mixed"] = track(mixed_s)
     if risky_s:
         out["risky"] = track(risky_s)
+    ph = [p for p in graded if p.get("players_hit")]
+    if ph:
+        sc = [(h, x["p"]) for p in ph for h, x in zip(p["players_hit"]["scorers"], p["players"]["scorers"])]
+        cd = [(h, x["p"]) for p in ph for h, x in zip(p["players_hit"]["cards"], p["players"]["cards"])]
+        spc = [p["special_hit"] for p in graded if "special_hit" in p]
+        out["players"] = {"games": len(ph), "scorer_n": len(sc), "scorer_hits": sum(h for h, _ in sc),
+                          "scorer_exp": float(np.mean([q for _, q in sc])) if sc else 0.0,
+                          "card_n": len(cd), "card_hits": sum(h for h, _ in cd),
+                          "card_exp": float(np.mean([q for _, q in cd])) if cd else 0.0,
+                          "special_n": len(spc), "special_hits": sum(spc)}
     ms = [p for p in graded if p.get("market_score")]
     if ms:
         out["own_score"] = {"n": len(ms), "own": sum(p["exact_hit"] for p in ms),
@@ -288,8 +360,8 @@ h2{font-size:12px;letter-spacing:.14em;text-transform:uppercase;color:var(--text
 .livegrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(380px,100%),1fr));gap:14px}
 .card{background:var(--surface-1);border:1px solid var(--line);border-radius:16px;padding:16px 18px;display:block}
 .ask{margin-top:12px;color:#1f6feb;font-weight:600;font-size:14px}.card.done{opacity:.85}.bold{color:#e8590c}.bank{color:#1a7f37;font-size:13px}.bank.low{color:var(--text-secondary)}
-#slips[data-m=safe] .sl-risky,#slips[data-m=safe] .sl-mixed,#slips[data-m=mixed] .sl-safe,#slips[data-m=mixed] .sl-risky,#slips[data-m=risky] .sl-safe,#slips[data-m=risky] .sl-mixed{display:none}.leg .n small{display:block;font-weight:400}.swap{background:none;border:1px solid var(--line);border-radius:8px;cursor:pointer;min-width:34px;min-height:34px;color:inherit}.swap:hover{border-color:#338ced}.warn{color:#e8590c}.good{color:#1a7f37}
-.leg{display:grid;grid-template-columns:3em minmax(0,1fr) 4em 36px;gap:8px;padding:7px 0;border-top:1px solid var(--line);align-items:baseline}.leg .n{text-align:right;font-weight:700}
+#slips .slip{display:none}#slips[data-m=safe] .sl-safe,#slips[data-m=mixed] .sl-mixed,#slips[data-m=risky] .sl-risky,#slips[data-m=special] .sl-special{display:block}.good{color:#1a7f37}
+.leg{display:grid;grid-template-columns:3em minmax(0,1fr) 5.2em 36px;gap:8px;padding:7px 0;border-top:1px solid var(--line);align-items:baseline}.leg .n{text-align:right;font-weight:700}
 .slipfoot{margin-top:10px;padding-top:10px;border-top:2px solid var(--line)}.slipfoot b{font-size:20px}.slipfoot .sub{display:block;font-size:13px;margin-top:2px}.card.done .js-min{color:var(--text-secondary)}
 .card:hover{border-color:var(--text-secondary)}
 .lg{font-size:11px;letter-spacing:.1em;text-transform:uppercase;color:var(--text-secondary)}
@@ -436,7 +508,7 @@ def _upcoming(rows, links):
             top = m["pick_score"]
             out.append(f"""<a class="row" href="{links[m['id']]}" data-league="{m['league']}" data-id="{E(m['id'])}">
 <span data-utc="{m['kickoff']}" class="sub">{m['kickoff'][11:16]}</span>
-<span class="teams"><div>{E(m['home'])}</div><div>{E(m['away'])}</div><small>{E(m['league_name'])} · predicted <b>{top[0]}</b> ({pct(top[1])}){_own(m)}{_mkt(m)}{_bold(m)}{_banker(m)}<br><span class="js-live"></span></small></span>
+<span class="teams"><div>{E(m['home'])}</div><div>{E(m['away'])}</div><small>{E(m['league_name'])} · predicted <b>{top[0]}</b> ({pct(top[1])}){_own(m)}{_mkt(m)}{_bold(m)}{_banker(m)}{_players(m)}<br><span class="js-live"></span></small></span>
 <span class="js-bar">{_bar3(m['result'], m['home'], m['away'])}</span>
 <span class="n">{m['xg']['home']:.2f}<small>{m['xg']['away']:.2f}</small></span>
 <span class="n opt">{pct(m['over25'])}</span><span class="n opt">{pct(m['btts'])}</span><span class="sub">›</span></a>""")
@@ -456,6 +528,20 @@ def _own(m):
             f"· own view, market says {ms}</span>")
 
 
+def _players(m):
+    pl, sp = m.get("players"), m.get("special")
+    out = ""
+    if sp and sp.get("label"):
+        out += (f"<br><span class='bank' data-tip='A player to score and his team to win, both from the brain's own numbers'>"
+                f"⭐ Special: <b>{E(sp['label'])}</b> {pct(sp['p'])}{' 🔥 bold' if sp.get('bold') else ''}</span>")
+    if pl:
+        sc = " · ".join(f"{E(x['name'])} {pct(x['p'])}" for x in pl["scorers"])
+        cd = " · ".join(f"{E(x['name'])} {pct(x['p'])}" for x in pl["cards"])
+        out += (f"<br><span class='sub' data-tip='Share of his team's attack this season × chance he plays × the match model's goals'>⚽ {sc}</span>"
+                f"<br><span class='sub' data-tip='His yellow cards per game this season, pulled toward his position average'>🟨 {cd}</span>")
+    return out
+
+
 def _banker(m):
     b = m["banker"]
     tip = ("The safest useful thing to say about this game. Backtest: picks rated 80%+ came in 86% of the time. "
@@ -465,7 +551,7 @@ def _banker(m):
             f"{'' if b['meets'] else ' (under 80%)'}</span>")
 
 
-MODES = {"safe": "Safe", "mixed": "Mixed plays", "risky": "Risky"}
+MODES = {"safe": "Safe", "mixed": "Mixed plays", "risky": "Risky", "special": "Special"}
 
 
 def _slip_card(s, mode):
@@ -484,10 +570,11 @@ def _slip_card(s, mode):
         note = {"safe": (f"Built so the whole slip stays above 80%: {n} of the day's {s['games']} games fit." if n < 5
                          else f"All 5 fit under the 80% rule, best of {s['games']} games."),
                 "mixed": "Each game gets its favourite play: win, over/under 2.5 or both teams to score. No safety rule, so expect misses.",
-                "risky": "The brain's against-the-table calls (🔥) first, then the surest winners, plus one exact score. Big risk, big pay-off."}[mode]
-        foot = (f"<div class='slipfoot'>All {n} land: <b class='{'good' if prob >= SLIP_TARGET else ''}'>{pct(prob)}</b> · "
+                "risky": "The brain's against-the-table calls (🔥) first, then the surest winners, plus one exact score. Big risk, big pay-off.",
+                "special": "A player to score AND his team to win, in each game. Bold calls (🔥) first. Both must happen, so it is a long shot."}[mode]
+        foot = (f"<div class='slipfoot'>All {n} land: <b class='{'good' if prob >= SLIP_TARGET else ''}'>{pct(prob, 1 if prob < 0.01 else 0)}</b> · "
                 f"fair odds <b>@{fair_odds(prob)}</b><span class='sub'>{note}</span></div>")
-    icon = {"safe": "🛡️", "mixed": "🎲", "risky": "🔥"}[mode]
+    icon = {"safe": "🛡️", "mixed": "🎲", "risky": "🔥", "special": "⭐"}[mode]
     return (f"<div class='card slip sl-{mode}'><div class='lg' style='margin-bottom:8px'>{icon} {MODES[mode]} slip · {day}</div>"
             f"{body}{foot}</div>")
 
@@ -503,7 +590,7 @@ SLIP_JS = """
 O=p=>{const o=1/Math.max(p,1e-6);return o<10?o.toFixed(2):o<100?o.toFixed(1):Math.round(o).toLocaleString('en')};
 function total(card){let t=1,n=0;card.querySelectorAll('.leg').forEach(l=>{t*=+l.dataset.p;n++});
 const f=card.querySelector('.slipfoot');if(!f)return;const b=f.querySelector('b'),o=f.querySelectorAll('b')[1];
-b.textContent=P(t);o.textContent='@'+O(t);b.className=t>=0.8?'good':'';
+b.textContent=t<0.01?(t*100).toFixed(1)+'%':P(t);o.textContent='@'+O(t);b.className=t>=0.8?'good':'';
 let w=f.querySelector('.warn');if(card.classList.contains('sl-safe')&&t<0.8){if(!w){w=document.createElement('span');w.className='sub warn';f.appendChild(w)}w.textContent='Below 80% now: that swap makes this slip riskier than the safe rule allows.'}else if(w)w.remove()}
 document.querySelectorAll('.leg .swap').forEach(btn=>btn.onclick=e=>{e.preventDefault();
 const leg=btn.closest('.leg'),card=btn.closest('.slip'),list=(A[leg.dataset.id]||[]);
@@ -517,7 +604,8 @@ def _slips(slips):
     if not slips:
         return "<div class='rows'><div class='empty'>No fixtures to build a slip from.</div></div>"
     tog = ("<div class='nav' id='slipmode'><a href='#' data-m='safe' class='on'>🛡️ Safe · 80%+</a>"
-           "<a href='#' data-m='mixed'>🎲 Mixed plays</a><a href='#' data-m='risky'>🔥 Risky · bold + exact score</a></div>")
+           "<a href='#' data-m='mixed'>🎲 Mixed plays</a><a href='#' data-m='risky'>🔥 Risky · bold + exact score</a>"
+           "<a href='#' data-m='special'>⭐ Special · player + winner</a></div>")
     cards = "".join(_slip_card(s, m) for s in slips for m in MODES)
     js = ("<script>document.querySelectorAll('#slipmode a').forEach(a=>a.onclick=e=>{e.preventDefault();"
           "document.querySelectorAll('#slipmode a').forEach(x=>x.classList.toggle('on',x===a));"
@@ -628,6 +716,17 @@ def _bold_kpi(t):
             f"<span class='sub'>live so far · backtest: brain 42%, table 30% (130 calls)</span></div>")
 
 
+def _players_kpi(t):
+    o = t.get("players")
+    if not o:
+        return ("<div class='kpi'><small class='sub'>⚽ Player picks</small><b>—</b>"
+                "<span class='sub'>graded as games with player picks finish</span></div>")
+    return (f"<div class='kpi'><small class='sub'>⚽ Player picks · live</small><b>{o['scorer_hits']}/{o['scorer_n']}</b>"
+            f"<span class='sub'>scorers hit (brain expected {pct(o['scorer_exp'])}, got {pct(o['scorer_hits'] / max(o['scorer_n'], 1))})<br>"
+            f"🟨 cards {o['card_hits']}/{o['card_n']} (expected {pct(o['card_exp'])})<br>"
+            f"⭐ specials {o['special_hits']}/{o['special_n']}</span></div>")
+
+
 def _own_kpi(t):
     o = t.get("own_score")
     exact = pct(t["exact"], 1) if "exact" in t else "—"
@@ -658,7 +757,7 @@ def _track(t):
             f"<span class='sub'>baseline {pct(base.get('accuracy', 0), 1) if base else '—'} · {bt.get('n', 0)} matches</span></div>"
             f"<div class='kpi'><small class='sub'>Brain v{t.get('brain_version', 1)} · most trusted expert</small>"
             f"<b>{pct(t['top_trust'])}</b><span class='sub'>{E(t['top_expert'])} · draw corr {t['rho_offset']:+.3f}</span></div>"
-            + _bold_kpi(t) + _banker_kpi(t) + _own_kpi(t) + "</div>")
+            + _bold_kpi(t) + _banker_kpi(t) + _own_kpi(t) + _players_kpi(t) + "</div>")
     kpis += _vs_market(t) + _trust(t)
     journal = "".join(f"<li>{E(j)}</li>" for j in t.get("journal", []))
     return (kpis + "<div class='two'><div class='card'><div class='lg' style='margin-bottom:8px'>Is it honest? Calibration</div>"

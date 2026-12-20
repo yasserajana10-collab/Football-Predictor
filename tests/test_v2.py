@@ -248,3 +248,19 @@ def test_african_cups_are_cross_league_competitions():
     assert feeds.ESPN_CODES["cafcl"] == "caf.champions" and feeds.ESPN_CODES["cafcc"] == "caf.confed"
     assert set(feeds.AFRICA) <= set(EUROPE)               # same logic as the European cups
     assert "caf.champions" in CODES and "caf.confed" in CODES
+
+
+def test_player_table_scorers_and_cards():
+    from football_ai import playerdata as pdm
+    mk_ = lambda n, pos, apps, goals, sot, yel, inj=False: {"id": n, "name": n, "pos": pos, "apps": apps, "subs": 0, "goals": goals,
+                                                         "shots": sot * 2, "sot": sot, "yellow": yel, "red": 0, "injured": inj}
+    roster = [mk_("Striker", "F", 15, 10, 30, 1), mk_("Mid", "M", 15, 2, 8, 4), mk_("Back", "D", 15, 0, 2, 6),
+              mk_("Keeper", "G", 15, 0, 0, 0), mk_("Hurt", "F", 15, 8, 25, 0, inj=True)]
+    t = {r["name"]: r for r in pdm.player_table(roster, 2.0, 1.0)}
+    assert t["Striker"]["anytime"] > t["Mid"]["anytime"] > t["Back"]["anytime"] > t["Keeper"]["anytime"]
+    assert t["Hurt"]["anytime"] == 0.0 and t["Hurt"]["availability"] == 0.0
+    assert t["Back"]["yellow"] > t["Striker"]["yellow"] > t["Keeper"]["yellow"]
+    lam = sum(-__import__("math").log(1 - r["anytime"]) for r in t.values())
+    assert abs(lam - 2.0 * 0.97) < 1e-6                 # the players share exactly the team's expected goals
+    assert pdm.player_table([], 2.0, 1.0) == []
+    assert pdm.same_player("Bukayo Saka", "B. Saka") and not pdm.same_player("Bukayo Saka", "Martin Odegaard")

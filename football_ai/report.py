@@ -192,12 +192,13 @@ def render(pred: dict, live: bool = False) -> str:
 
     def scorer_table(lst, side):
         rows = "".join(f"<tr><td>{e(p['name'])} <span class='pill'>{e(p['pos'])}</span></td>"
-                       f"<td class='n'>{pct(p['anytime'])}</td><td class='n'>{pct(p['first'])}</td><td class='n'>{pct(p['two_plus'])}</td></tr>"
+                       f"<td class='n'>{pct(p['anytime'])}</td><td class='n'>{pct(p['first'])}</td><td class='n'>{pct(p['two_plus'])}</td>"
+                       f"<td class='n'>{pct(p['yellow']) if 'yellow' in p else '–'}</td></tr>"
                        for p in lst[:6])
-        flag = "<div class='sub'>No squad data — generic position estimates. Add players in data/squads.json.</div>" \
+        flag = "<div class='sub'>No player data for this team yet: generic position estimates.</div>" \
             if lst and lst[0]["estimated"] else ""
         return (f"<h2><span class='dot' style='background:var(--{side})'></span>{e(home if side == 'home' else away)} scorers</h2>"
-                f"<table><tr><th>Player</th><th class='n'>Anytime</th><th class='n'>First</th><th class='n'>2+</th></tr>{rows}</table>{flag}")
+                f"<table><tr><th>Player</th><th class='n'>Anytime</th><th class='n'>First</th><th class='n'>2+</th><th class='n'>Yellow</th></tr>{rows}</table>{flag}")
 
     scores = "".join(f"<tr><td>{e(s)}</td><td class='n'>{pct(p)}</td><td class='n sub'>{1 / p:.1f}</td></tr>"
                      for s, p in pred["exact_scores"][:10])

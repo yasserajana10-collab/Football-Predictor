@@ -76,6 +76,13 @@ A winner pick is only ~52% reliable (every model, and the bookmakers, sit at 50�
 - **What the study of 19 Dec showed**: the brain is calibrated (predicted 43/24/32 vs actual 44/26/31 home/draw/away over 3,437 matches), so a 9/17 day is variance, not a bug. Boosting draws or goals gave no gain, so nothing was force-fitted to one weekend.
 - Live track record (bankers and slips) is on the board and graded with every result.
 
+## ⚽🟨 Player predictions and the ⭐ special
+
+For every upcoming game the board lists the 3 likeliest scorers and the 2 likeliest yellow cards, from each player's own season numbers (ESPN's roster feed): his share of the team's attack (half real goals, half shot-based xG), how likely he is to play (starts and sub appearances, injured = 0) and the match model's expected goals; cards come from his yellows per game pulled toward his position's norm. The match page shows the full player table with a yellow-card column.
+
+- ⭐ **Special**: a player to score **and** his team to win. It backs the side the brain likes (against the table when it has a bold call, marked 🔥), so it is the bold, winner-plus-player call. It is also a fourth slip type with its own odds; the 🔄 swap button can also swap a leg to "player to score" or "player yellow card".
+- These player numbers have **no historical backtest** (the feed only gives this season's totals). They are graded live instead: the track record shows how many picked scorers and cards actually happened against what the brain expected, so you can see whether to trust them.
+
 ## 🌍 African club cups
 
 The CAF Champions League and CAF Confederation Cup are on the board, in the gate and in the brain (they use the same cross-league logic as the European cups: global ratings, no domestic table). Moroccan clubs such as Raja and Wydad are linked to their Botola Pro form, so a game like Al Ahly v Raja is priced from both. ESPN's CAF history only goes back to late November 2026, so these ratings are young and lean on league strength priors: treat them as less certain than the big-five predictions.
