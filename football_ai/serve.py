@@ -118,10 +118,14 @@ def snapshot(brain, leagues, out_dir: Path, days_back: int = 2, days_ahead: int 
         for m in engine.board[k]:
             name = f"match-{m['id']}.html"
             links[m["id"]] = name
-            page = report.render(m["_pred"], live=m["_live"]).replace(
-                "</body>", "<a href='index.html' style='position:fixed;left:16px;bottom:16px;background:#efefef;"
-                "color:#191919;padding:8px 12px;border-radius:99px;font:13px system-ui;text-decoration:none'>← Live board</a>"
-                + agent.agent_html(m) + "</body>")
+            try:        # one broken match page must never stop the whole board from deploying
+                page = report.render(m["_pred"], live=m["_live"]).replace(
+                    "</body>", "<a href='index.html' style='position:fixed;left:16px;bottom:16px;background:#efefef;"
+                    "color:#191919;padding:8px 12px;border-radius:99px;font:13px system-ui;text-decoration:none'>← Live board</a>"
+                    + agent.agent_html(m) + "</body>")
+            except Exception as exc:
+                print(f"  ! match page {m['home']} v {m['away']}: {exc}")
+                page = f"<!DOCTYPE html><meta charset='utf-8'><p>This match page could not be built right now. <a href='index.html'>Back to the board</a></p>"
             (out_dir / name).write_text(page)
     (out_dir / "index.html").write_text(bd.render(engine.board, links, refresh=refresh))
     (out_dir / "teams.html").write_text(teamstats.render(brain, TEAM_LEAGUES))

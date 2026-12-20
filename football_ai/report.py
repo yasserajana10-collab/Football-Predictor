@@ -200,7 +200,7 @@ def render(pred: dict, live: bool = False) -> str:
         return (f"<h2><span class='dot' style='background:var(--{side})'></span>{e(home if side == 'home' else away)} scorers</h2>"
                 f"<table><tr><th>Player</th><th class='n'>Anytime</th><th class='n'>First</th><th class='n'>2+</th><th class='n'>Yellow</th></tr>{rows}</table>{flag}")
 
-    scores = "".join(f"<tr><td>{e(s)}</td><td class='n'>{pct(p)}</td><td class='n sub'>{1 / p:.1f}</td></tr>"
+    scores = "".join(f"<tr><td>{e(s)}</td><td class='n'>{pct(p)}</td><td class='n sub'>{f'{1 / p:.1f}' if p > 1e-9 else '–'}</td></tr>"
                      for s, p in pred["exact_scores"][:10])
 
     extra = ""
