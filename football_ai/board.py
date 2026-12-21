@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import html
 import json
+import itertools
+import math
 from datetime import datetime, timezone
 
 import numpy as np
@@ -128,12 +130,33 @@ def build(brain, matches, log_predictions: bool = True) -> dict:
                 finished.append(entry)
         except Exception as exc:  # one bad match must never take the board down
             problems.append(f"{home} v {away}: {exc}")
+    slips = build_slips(upcoming)
     if log_predictions:
+        log_safe_slips(brain, slips, finished)
         brain.state.save(brain.state_path)
     return {"generated": datetime.now(timezone.utc).isoformat(timespec="seconds"),
             "live": live, "upcoming": upcoming, "finished": finished[::-1], "problems": problems,
-            "slips": build_slips(upcoming),
-            "track": track_record(brain)}
+            "slips": slips, "track": track_record(brain)}
+
+
+def log_safe_slips(brain, slips: list, finished: list, now: str | None = None):
+    """Keep each day's 5.5+ safe slip as it stood when its first game kicked off, then grade it."""
+    now = now or datetime.now(timezone.utc).isoformat()
+    book = brain.state.slips
+    for s in slips:
+        legs = s.get("safe") or []
+        old = book.get(s["day"])
+        if not legs or (old and (old.get("graded") or any(l["kickoff"] <= now for l in old["legs"]))):
+            continue        # frozen once its first game has started
+        book[s["day"]] = {"legs": [{k: l[k] for k in ("id", "home", "away", "kickoff", "key", "label", "p")} for l in legs],
+                          "p": float(np.prod([l["p"] for l in legs])), "made_at": now}
+    score = {f["id"]: f["score"] for f in finished}
+    for day, sl in book.items():
+        if sl.get("graded") or not all(l["id"] in score for l in sl["legs"]):
+            continue
+        for l in sl["legs"]:
+            l["hit"] = mk.leg_hit(l["key"], *score[l["id"]])
+        sl.update(graded=True, landed=all(l["hit"] for l in sl["legs"]))
 
 
 def live_call(brain, pre: dict | None, matrix, home: str, away: str) -> dict | None:
@@ -150,6 +173,42 @@ def live_call(brain, pre: dict | None, matrix, home: str, away: str) -> dict | N
 
 
 SLIP_TARGET = 0.80
+SAFE_ODDS = 5.5          # the safe slip always pays at least this (fair odds)
+SAFE_MAX_LEGS = 6
+
+
+def odds_slip(games: list, target: float = SAFE_ODDS, max_legs: int = SAFE_MAX_LEGS) -> list:
+    """The likeliest slip that still pays `target` or more: one leg per game, as many games as possible
+    (up to max_legs) so every leg is as safe as it can be, the total just over the target odds.
+
+    `games` = [{"legs": [{key, label, p}, ...], ...game info}]. Backtest (362 match days, 2024-26): such
+    slips land about as often as 1/odds says (~18%); 6+ safe legs landed 20-21%, 4-5 riskier legs 15-16%."""
+    t = 1 / target
+    for floor in (1.6, 1e9):                    # first stay near the target; if a day can't, take any 5.5+ slip
+        for n in range(min(len(games), max_legs), 0, -1):
+            legs = _odds_try(games, n, t, floor)
+            if legs:
+                return legs
+    return []
+
+
+def _odds_try(games: list, n: int, t: float, floor: float) -> list:
+    """Best n-leg slip with total chance <= t (pays the target) and >= t / floor; [] if none."""
+    q = t ** (1 / n)                            # the leg chance that makes n legs pay exactly the target
+    cand = []
+    for g in games:
+        opts = sorted([l for l in g["legs"] if 0.02 < l["p"] < 0.97], key=lambda l: abs(math.log(l["p"] / q)))
+        if floor > 10:                          # fallback pass: let a short day reach the target at all
+            opts = [l for l in opts if l["p"] <= q] or opts
+        if opts:
+            cand.append((abs(math.log(opts[0]["p"] / q)), g, opts[:3]))
+    best = None
+    for sub in itertools.combinations(sorted(cand, key=lambda c: c[0])[:n + 2], n):
+        for combo in itertools.product(*[c[2] for c in sub]):
+            pr = math.prod(l["p"] for l in combo)
+            if pr <= t and (best is None or pr > best[0]):
+                best = (pr, [{**{k: v for k, v in c[1].items() if k != "legs"}, **l} for c, l in zip(sub, combo)])
+    return best[1] if best and best[0] >= t / floor else []
 
 
 def safe_slip(items: list, target: float = SLIP_TARGET, size: int = 5) -> list:
@@ -208,7 +267,7 @@ def _slip_items(m):
     base = {"id": m["id"], "home": m["home"], "away": m["away"], "league_name": m["league_name"], "kickoff": m["kickoff"]}
     w = m["win"]
     team = m["home"] if w["side"] == "home" else m["away"]
-    return {"safe": {**base, "label": m["safe"]["label"], "p": m["safe"]["p"]},
+    return {"sure": {**base, "label": m["safe"]["label"], "p": m["safe"]["p"]},
             "mixed": {**base, "label": m["play"]["label"], "p": m["play"]["p"]},
             "win": {**base, "label": f"{team} to win", "p": w["p"], "bold": w["bold"]},
             "exact": {**base, "label": f"Exact score {m['exact']['score']}", "p": m["exact"]["p"]},
@@ -216,14 +275,19 @@ def _slip_items(m):
 
 
 def build_slips(upcoming: list, size: int = 5, days: int = 3) -> list[dict]:
-    """Per day: SAFE (whole slip >= 80%), MIXED (different plays) and RISKY (bold winners + an exact score)."""
+    """Per day: SAFE (always 5.5+ odds, likeliest way there), SURE (whole slip >= 80%), MIXED (different
+    plays), RISKY (bold winners + an exact score) and SPECIAL (player + winner)."""
     by_day = {}
     for m in upcoming:
         by_day.setdefault(m["kickoff"][:10], []).append(m)
     out = []
     for day in sorted(by_day)[:days]:
         it = [_slip_items(m) for m in by_day[day]]
-        slips = {"safe": safe_slip([i["safe"] for i in it], size=size),
+        games = [{"id": m["id"], "home": m["home"], "away": m["away"], "league_name": m["league_name"], "kickoff": m["kickoff"],
+                  "legs": mk.slip_candidates(m["_pred"]["matrix"], m["home"], m["away"], pairs=len(by_day[day]) <= 2)}
+                 for m in by_day[day] if m.get("_pred") is not None]
+        slips = {"safe": odds_slip(games),
+                 "sure": safe_slip([i["sure"] for i in it], size=size),
                  "mixed": mixed_slip([i["mixed"] for i in it], size),
                  "risky": risky_slip([i["win"] for i in it], [i["exact"] for i in it], size),
                  "special": special_slip([i["special"] for i in it], size)}
@@ -273,7 +337,7 @@ def _i(v):
 def track_record(brain) -> dict:
     from .brain import EUROPE, EUROPE_EXPERTS, EXPERT_NAMES, MODEL_EXPERTS, rps
     st = brain.state
-    graded = [p for p in st.predictions if p.get("graded") and not p.get("duplicate")]
+    graded = [p for p in st.predictions if p.get("graded") and not p.get("duplicate") and not p.get("late")]
     trust = st.weights(MODEL_EXPERTS)
     top = max(trust, key=trust.get)
     out = {"graded": len(graded), "pending": sum(1 for p in st.predictions if not p.get("graded")),
@@ -322,6 +386,17 @@ def track_record(brain) -> dict:
                        "legs": sum(l["hit"] for v in L for l in v), "of": sum(len(v) for v in L)}
     if safe_s:
         out["slips"] = track(safe_s)
+    os_ = [v for v in st.slips.values() if v.get("graded")]
+    if os_:
+        out["odds_slips"] = {"n": len(os_), "landed": sum(v["landed"] for v in os_),
+                             "said": float(np.mean([v["p"] for v in os_])), "legs": sum(l["hit"] for v in os_ for l in v["legs"]),
+                             "of": sum(len(v["legs"]) for v in os_)}
+    out["late"] = sum(1 for p in st.predictions if p.get("late"))
+    try:
+        gh, ga = brain.goal_factor()
+        out["goal_factor"] = [gh, ga]
+    except Exception:
+        pass
     if mixed_s:
         out["mixed"] = track(mixed_s)
     if risky_s:
@@ -385,7 +460,7 @@ h2{font-size:12px;letter-spacing:.14em;text-transform:uppercase;color:var(--text
 .livegrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(380px,100%),1fr));gap:14px}
 .card{background:var(--surface-1);border:1px solid var(--line);border-radius:16px;padding:16px 18px;display:block}
 .ask{margin-top:12px;color:#1f6feb;font-weight:600;font-size:14px}.card.done{opacity:.85}.bold{color:#e8590c}.bank{color:#1a7f37;font-size:13px}.bank.low{color:var(--text-secondary)}
-#slips .slip{display:none}#slips[data-m=safe] .sl-safe,#slips[data-m=mixed] .sl-mixed,#slips[data-m=risky] .sl-risky,#slips[data-m=special] .sl-special{display:block}.good{color:#1a7f37}
+#slips .slip{display:none}#slips[data-m=safe] .sl-safe,#slips[data-m=sure] .sl-sure,#slips[data-m=mixed] .sl-mixed,#slips[data-m=risky] .sl-risky,#slips[data-m=special] .sl-special{display:block}.good{color:#1a7f37}
 .leg{display:grid;grid-template-columns:3em minmax(0,1fr) 5.2em 36px;gap:8px;padding:7px 0;border-top:1px solid var(--line);align-items:baseline}.leg .n{text-align:right;font-weight:700}
 .slipfoot{margin-top:10px;padding-top:10px;border-top:2px solid var(--line)}.slipfoot b{font-size:20px}.slipfoot .sub{display:block;font-size:13px;margin-top:2px}.card.done .js-min{color:var(--text-secondary)}
 .card:hover{border-color:var(--text-secondary)}
@@ -593,14 +668,15 @@ def _live_call(m):
             f"🎯 The Call: <b>{E(c['label'])}</b> · {said}{state}</div>")
 
 
-MODES = {"safe": "Safe", "mixed": "Mixed plays", "risky": "Risky", "special": "Special"}
+MODES = {"safe": "Safe · 5.5+", "sure": "Bankers · 80%+", "mixed": "Mixed plays", "risky": "Risky", "special": "Special"}
 
 
 def _slip_card(s, mode):
     legs, prob = s[mode], s[mode + "_prob"]
     day = f"<span data-utc='{s['day']}T12:00:00+00:00' data-fmt='day'>{s['day']}</span>"
     if not legs:
-        body = "<div class='sub'>No combination reaches 80% on this day's games. Better no slip than a fake one.</div>"
+        body = ("<div class='sub'>No combination reaches 80% on this day's games. Better no slip than a fake one.</div>" if mode == "sure"
+                else "<div class='sub'>Not enough games left this day to build this slip.</div>")
         foot = ""
     else:
         body = "".join(f"<div class='leg' data-id='{E(l['id'])}' data-label='{E(l['label'])}' data-p='{l['p']:.4f}'>"
@@ -609,14 +685,17 @@ def _slip_card(s, mode):
                        f"<span class='n pp'>{pct(l['p'])}<small class='sub po'>@{fair_odds(l['p'])}</small></span>"
                        f"<button class='swap' title='Swap this play for the next-best one in this game' aria-label='Swap play'>🔄</button></div>" for l in legs)
         n = len(legs)
-        note = {"safe": (f"Built so the whole slip stays above 80%: {n} of the day's {s['games']} games fit." if n < 5
+        note = {"safe": (f"Always pays {SAFE_ODDS}+. The likeliest way there: "
+                         + (f"{n} legs, each as safe as it can be. " if n > 1 else "one game today, so one combined bet priced from the score grid. ") +
+                         f"Honest maths: a {fair_odds(prob)} slip lands about 1 time in {round(1 / max(prob, 1e-6))} (backtest 18-21%)."),
+                "sure": (f"Built so the whole slip stays above 80%: {n} of the day's {s['games']} games fit." if n < 5
                          else f"All 5 fit under the 80% rule, best of {s['games']} games."),
                 "mixed": "Each game gets its favourite play: win, over/under 2.5 or both teams to score. No safety rule, so expect misses.",
                 "risky": "The brain's against-the-table calls (🔥) first, then the surest winners, plus one exact score. Big risk, big pay-off.",
                 "special": "A player to score AND his team to win, in each game. Bold calls (🔥) first. Both must happen, so it is a long shot."}[mode]
-        foot = (f"<div class='slipfoot'>All {n} land: <b class='{'good' if prob >= SLIP_TARGET else ''}'>{pct(prob, 1 if prob < 0.01 else 0)}</b> · "
+        foot = (f"<div class='slipfoot'>All {n} land: <b class='{'good' if prob >= SLIP_TARGET and mode == 'sure' else ''}'>{pct(prob, 1 if prob < 0.01 else 0)}</b> · "
                 f"fair odds <b>@{fair_odds(prob)}</b><span class='sub'>{note}</span></div>")
-    icon = {"safe": "🛡️", "mixed": "🎲", "risky": "🔥", "special": "⭐"}[mode]
+    icon = {"safe": "🛡️", "sure": "🧱", "mixed": "🎲", "risky": "🔥", "special": "⭐"}[mode]
     return (f"<div class='card slip sl-{mode}'><div class='lg' style='margin-bottom:8px'>{icon} {MODES[mode]} slip · {day}</div>"
             f"{body}{foot}</div>")
 
@@ -628,12 +707,13 @@ def slip_alts_json(board: dict) -> str:
 
 
 SLIP_JS = """
-(()=>{const A=JSON.parse(document.getElementById('slip-alts').textContent),P=x=>Math.round(x*100)+'%',
+(()=>{const SAFE=5.5,A=JSON.parse(document.getElementById('slip-alts').textContent),P=x=>Math.round(x*100)+'%',
 O=p=>{const o=1/Math.max(p,1e-6);return o<10?o.toFixed(2):o<100?o.toFixed(1):Math.round(o).toLocaleString('en')};
 function total(card){let t=1,n=0;card.querySelectorAll('.leg').forEach(l=>{t*=+l.dataset.p;n++});
 const f=card.querySelector('.slipfoot');if(!f)return;const b=f.querySelector('b'),o=f.querySelectorAll('b')[1];
-b.textContent=t<0.01?(t*100).toFixed(1)+'%':P(t);o.textContent='@'+O(t);b.className=t>=0.8?'good':'';
-let w=f.querySelector('.warn');if(card.classList.contains('sl-safe')&&t<0.8){if(!w){w=document.createElement('span');w.className='sub warn';f.appendChild(w)}w.textContent='Below 80% now: that swap makes this slip riskier than the safe rule allows.'}else if(w)w.remove()}
+b.textContent=t<0.01?(t*100).toFixed(1)+'%':P(t);o.textContent='@'+O(t);const sure=card.classList.contains('sl-sure');b.className=sure&&t>=0.8?'good':'';
+let w=f.querySelector('.warn'),msg=sure&&t<0.8?'Below 80% now: that swap makes this slip riskier than the 80% rule allows.':card.classList.contains('sl-safe')&&1/t<SAFE?'Under '+SAFE+' odds now: that swap made it safer, but it no longer pays your 5.5 target.':'';
+if(msg){if(!w){w=document.createElement('span');w.className='sub warn';f.appendChild(w)}w.textContent=msg}else if(w)w.remove()}
 document.querySelectorAll('.leg .swap').forEach(btn=>btn.onclick=e=>{e.preventDefault();
 const leg=btn.closest('.leg'),card=btn.closest('.slip'),list=(A[leg.dataset.id]||[]);
 if(!list.length)return;let i=list.findIndex(a=>a.label===leg.dataset.label);i=(i+1)%list.length;
@@ -645,7 +725,8 @@ leg.querySelector('.pp').firstChild.textContent=P(a.p);leg.querySelector('.po').
 def _slips(slips):
     if not slips:
         return "<div class='rows'><div class='empty'>No fixtures to build a slip from.</div></div>"
-    tog = ("<div class='nav' id='slipmode'><a href='#' data-m='safe' class='on'>🛡️ Safe · 80%+</a>"
+    tog = ("<div class='nav' id='slipmode'><a href='#' data-m='safe' class='on'>🛡️ Safe · 5.5+ odds</a>"
+           "<a href='#' data-m='sure'>🧱 Bankers · 80%+</a>"
            "<a href='#' data-m='mixed'>🎲 Mixed plays</a><a href='#' data-m='risky'>🔥 Risky · bold + exact score</a>"
            "<a href='#' data-m='special'>⭐ Special · player + winner</a></div>")
     cards = "".join(_slip_card(s, m) for s in slips for m in MODES)
@@ -784,8 +865,11 @@ def _banker_kpi(t):
     live = f"{b['hits']}/{b['n']}" if b else "—"
     f = lambda x: f"{x['all']}/{x['n']} slips ({x['legs']}/{x['of']} legs)" if x else "none graded yet"
     rate = f" ({pct(b['hits'] / b['n'])}, said {pct(b['expected'])})" if b else ""
+    o = t.get("odds_slips")
+    odds = (f"{o['landed']}/{o['n']} slips (said {pct(o['said'])}, {o['legs']}/{o['of']} legs)" if o else "none graded yet")
     return (f"<div class='kpi'><small class='sub'>🎯 The Call · 🎟️ slips landed</small><b>{live}</b>"
-            f"<span class='sub'>calls landed{rate} · backtest 86%<br>🛡️ safe {f(t.get('slips'))} · backtest 90%<br>"
+            f"<span class='sub'>calls landed{rate} · backtest 86%<br>🛡️ safe 5.5+ {odds} · backtest 18-21%<br>"
+            f"🧱 bankers 80% {f(t.get('slips'))} · backtest 90%<br>"
             f"🎲 mixed {f(t.get('mixed'))} · backtest 12%<br>🔥 risky {f(t.get('risky'))} · backtest ~1%</span></div>")
 
 
@@ -800,6 +884,7 @@ def _lessons(t):
             f"({pct(b['hits'] / b['n'])}): that is why every game now gets one.</li>") if b else ""
     return ("<div class='card' style='margin-top:14px'><div class='lg' style='margin-bottom:8px'>🧠 What the misses taught it</div>"
             f"<ul class='sub' style='margin:0;padding-left:18px;line-height:1.7'>{live}{call}"
+            + _goal_lesson(t) +
             "<li><b>Player picks were overconfident.</b> Cards it rated 40-60% happened 21% of the time; top scorer picks said 24%, "
             "landed 18%. Retuned on 6,218 team-games: now said 21% / landed 22% for scorers, 19% / 19% for cards.</li>"
             "<li><b>Lineups matter most for players.</b> Inside the last 90 minutes it reads the confirmed XI: top scorer pick "
@@ -811,11 +896,27 @@ def _lessons(t):
             "(said 43/24/32 home/draw/away, happened 44/26/31), so it keeps what works.</li></ul></div>")
 
 
+def _goal_lesson(t):
+    gf, late = t.get("goal_factor"), t.get("late", 0)
+    out = ""
+    if gf:
+        out += ("<li><b>This season scores more.</b> The top five leagues average 3.07 goals a game (2.77-2.89 the last three "
+                "seasons) and the live record showed it: Over 2.5 said 54%, happened 69%. The brain now learns the goal level "
+                f"from its own graded predictions: expected goals x{gf[0]:.2f} home, x{gf[1]:.2f} away right now. "
+                "Walk-forward test: no change on the stable 2024-26 seasons, better goals and Over 2.5 on 2026-27.</li>")
+    if late:
+        out += (f"<li><b>Cleaned record.</b> {late} predictions had been logged after their games were already played "
+                "(the fixture source kept them as upcoming). They no longer count anywhere: every number here is a genuine "
+                "pre-match call.</li>")
+    return out
+
+
 def record_json(brain) -> str:
     """Every graded pre-match prediction, for studying the misses later."""
     keep = ("date", "league", "home", "away", "p", "top_score", "result", "outcome", "correct", "exact_hit", "lam", "mu",
             "banker", "banker_hit", "players", "players_hit", "special", "special_hit", "market", "made_at", "first_made_at")
-    rows = [{k: p[k] for k in keep if k in p} for p in brain.state.predictions if p.get("graded") and not p.get("duplicate")]
+    rows = [{k: p[k] for k in keep if k in p} for p in brain.state.predictions
+            if p.get("graded") and not p.get("duplicate") and not p.get("late")]
     return json.dumps(rows, default=float)
 
 

@@ -264,6 +264,33 @@ def call_prob(m: np.ndarray, key: str) -> float:
     return float(sum(m[h, a] for h in range(n) for a in range(m.shape[1]) if banker_hit(key, h, a)))
 
 
+ODDS_KEYS = tuple(k for k in BANKERS if k not in ("o05", "u55"))   # legs worth adding to a 5.5+ slip
+
+
+def slip_candidates(m: np.ndarray, home: str, away: str, pairs: bool = False) -> list[dict]:
+    """Every leg one game can give a slip: single markets, its likeliest exact scores and, for short days,
+    same-game pairs priced exactly from the score grid (so "Win + Over 1.5" is not double counted)."""
+    pr = banker_probs(m)
+    out = [{"key": k, "label": banker_label(k, home, away), "p": float(pr[k])} for k in ODDS_KEYS if k in pr]
+    out += [{"key": f"exact:{sc}", "label": f"Exact score {sc}", "p": float(p)} for sc, p in top_scores(m, 3)]
+    if pairs:
+        n = m.shape[0]
+        for i, a in enumerate(ODDS_KEYS):
+            for b in ODDS_KEYS[i + 1:]:
+                p = float(sum(m[h, g] for h in range(n) for g in range(n) if banker_hit(a, h, g) and banker_hit(b, h, g)))
+                if 0.02 < p < min(pr[a], pr[b]) - 0.02:       # a real combination, not one market implying the other
+                    out.append({"key": f"pair:{a}+{b}", "label": f"{banker_label(a, home, away)} + {banker_label(b, home, away)}", "p": p})
+    return out
+
+
+def leg_hit(key: str, hg: int, ag: int) -> bool:
+    if key.startswith("exact:"):
+        return key[6:] == f"{hg}-{ag}"
+    if key.startswith("pair:"):
+        return all(banker_hit(k, hg, ag) for k in key[5:].split("+"))
+    return banker_hit(key, hg, ag)
+
+
 def safest(m: np.ndarray) -> dict:
     """The single safest market in the game (used for the 80% slip)."""
     pr = {k: p for k, p in banker_probs(m).items() if k in SAFE_KEYS}

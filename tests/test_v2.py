@@ -337,3 +337,65 @@ def test_live_call_tracks_the_pre_match_call():
     assert c["pre"] and c["now"] >= 0.995
     fresh = bd.live_call(b, None, mk.score_matrix(1.5, 1.1, -0.05), "A", "B")
     assert not fresh["pre"] and fresh["label"]
+
+
+def _day(n, lam=1.5, mu=1.1):
+    return [{"id": str(i), "home": f"H{i}", "away": f"A{i}", "kickoff": f"2026-12-2{i % 3}T1{i}:00:00+00:00",
+             "league_name": "x", "legs": mk.slip_candidates(mk.score_matrix(lam + i * .05, mu, -0.05), f"H{i}", f"A{i}", pairs=n <= 2)}
+            for i in range(n)]
+
+
+@pytest.mark.parametrize("n", [1, 2, 4, 9])
+def test_safe_slip_always_pays_5_5(n):
+    import math
+    from football_ai import board as bd
+    legs = bd.odds_slip(_day(n))
+    p = math.prod(l["p"] for l in legs)
+    assert legs and 1 / p >= bd.SAFE_ODDS - 1e-9
+    if n > bd.SAFE_MAX_LEGS:
+        assert len(legs) == bd.SAFE_MAX_LEGS                        # big days: as many (safer) legs as allowed
+    assert len({l["id"] for l in legs}) == len(legs)                # one leg per game
+
+
+def test_leg_grading_for_pairs_and_exact_scores():
+    assert mk.leg_hit("pair:home_win+o15", 2, 0) and not mk.leg_hit("pair:home_win+o15", 1, 0)
+    assert mk.leg_hit("exact:2-1", 2, 1) and not mk.leg_hit("exact:2-1", 1, 2) and mk.leg_hit("u35", 1, 1)
+
+
+def test_goal_factor_follows_the_season_and_never_looks_ahead():
+    b = Brain.__new__(Brain)
+    b.state = BrainState()
+    b.state.goal_history = [["2026-09-01", 2, 1, 1.5, 0.8]] * 300
+    gh, ga = b.goal_factor()
+    assert 1.05 < gh < 1.25 and 1.0 < ga < 1.25                  # scoring above expectation -> scale up, shrunk
+    assert b.goal_factor("2026-08-01") == (1.0, 1.0)              # nothing before that date
+    b.state.goal_history = [["2026-09-01", 3, 2, 1.5, 1.0], ["2026-09-01", 0, 0, 1.5, 1.0]] * 200
+    assert abs(b.goal_factor()[0] - 1.0) < 1e-9 and abs(b.goal_factor()[1] - 1.0) < 1e-9
+
+
+def test_safe_slip_is_logged_frozen_at_kickoff_and_graded():
+    from football_ai import board as bd
+    b = Brain.__new__(Brain)
+    b.state = BrainState()
+    leg = {"id": "1", "home": "A", "away": "B", "kickoff": "2026-12-21T20:00:00+00:00", "key": "o15", "label": "Over 1.5 goals", "p": .4}
+    bd.log_safe_slips(b, [{"day": "2026-12-21", "safe": [leg]}], [], now="2026-12-21T18:00:00+00:00")
+    bd.log_safe_slips(b, [{"day": "2026-12-21", "safe": [{**leg, "key": "u35"}]}], [], now="2026-12-21T20:30:00+00:00")
+    assert b.state.slips["2026-12-21"]["legs"][0]["key"] == "o15"   # frozen once its game started
+    bd.log_safe_slips(b, [], [{"id": "1", "score": [2, 1]}], now="2026-12-21T23:00:00+00:00")
+    assert b.state.slips["2026-12-21"]["landed"]
+
+
+def test_late_logs_never_count_as_live_calls():
+    b = Brain.__new__(Brain)
+    b.state = BrainState()
+    b.fixtures = [SimpleNamespace(league="es.1", date="2020-01-01", home="A", away="B")]
+    b.leagues = ["es.1"]
+    b._snapshot = lambda *a, **k: (_ for _ in ()).throw(AssertionError("a past fixture must not be logged"))
+    assert b.log_upcoming() == []
+
+
+def test_late_flag_from_log_time():
+    from football_ai.brain import is_late
+    assert is_late({"date": "2026-10-10", "made_at": "2026-12-19T15:00:00"})
+    assert not is_late({"date": "2026-12-19", "first_made_at": "2026-12-19T15:28:24", "made_at": "2026-12-21T22:03:27"})
+    assert not is_late({"date": "2026-12-20", "made_at": "2026-12-21T01:00:00"})     # time zones: a day of slack

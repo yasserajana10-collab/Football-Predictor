@@ -35,6 +35,22 @@ from .data import DATA_DIR, LEAGUES, load_matches
 from .models import DixonColes, Elo, GlobalDixonColes
 
 STATE_PATH = DATA_DIR / "brain.json"
+GOAL_SEED = DATA_DIR / "goal_seed.json"
+GOAL_LEAGUES = ("en.1", "de.1", "es.1", "it.1", "fr.1")
+GOAL_WINDOW, GOAL_K0, GOAL_CAP = 400, 300, (0.85, 1.25)   # tuned out-of-sample (see goal_factor)
+
+
+def is_late(p: dict) -> bool:
+    """Logged more than a day after the match date: not a genuine pre-match call."""
+    made = (p.get("first_made_at") or p.get("made_at") or p["date"])[:10]
+    return made > str((pd.Timestamp(p["date"]) + pd.Timedelta(days=1)).date())
+
+
+def _goal_seed() -> list:
+    try:
+        return json.loads(GOAL_SEED.read_text())["rows"]
+    except Exception:
+        return []
 MODEL_CACHE = DATA_DIR / "models.pkl"
 MANUAL_RESULTS = DATA_DIR / "manual_results.csv"
 FEED_RESULTS = DATA_DIR / "feed_results.csv"
@@ -144,6 +160,8 @@ class BrainState:
     ingested: list = field(default_factory=list)
     team_map: dict = field(default_factory=dict)
     brain_version: int = 1
+    goal_history: list = field(default_factory=list)     # [date, hg, ag, expected h, expected a] of graded games
+    slips: dict = field(default_factory=dict)           # the logged 5.5+ safe slip of each day
 
     def __post_init__(self):
         for losses in (self.expert_loss, self.expert_loss_eur):
@@ -415,6 +433,23 @@ class Brain:
         load = self.recent_load(home, date) - self.recent_load(away, date)
         return (0.0 if neutral else EUR_HOME) - EUR_CONGESTION * load
 
+    def goal_factor(self, date=None) -> tuple[float, float]:
+        """How much to scale expected goals so they follow the season's real scoring level.
+
+        Learned from the brain's own out-of-sample predictions (seeded with the 2026-27 walk-forward):
+        actual / expected goals over the last GOAL_WINDOW games, shrunk toward 1. Backtest: neutral in the
+        stable 2024-26 seasons (score log-loss 2.9048 -> 2.9047), better in hot 2026-27 (3.0613 -> 3.0581,
+        Over 2.5 said 53.8% happened 58.4% -> said 56.2%)."""
+        hist = self.state.goal_history or _goal_seed()
+        cut = str(date)[:10] if date is not None else None
+        rows = [h for h in hist if cut is None or h[0] < cut][-GOAL_WINDOW:]
+        if not rows:
+            return 1.0, 1.0
+        a = np.array([h[1:] for h in rows], dtype=float)
+        w = len(a) / (len(a) + GOAL_K0)
+        f = lambda got, exp: float(np.clip(1 + w * (got / exp - 1), *GOAL_CAP)) if exp > 0 else 1.0
+        return f(a[:, 0].sum(), a[:, 2].sum()), f(a[:, 1].sum(), a[:, 3].sum())
+
     def rates(self, home: str, away: str, neutral: bool = False, odds: dict | None = None, date=None):
         ex = self.expert_rates(home, away, neutral, odds)
         if not ex:
@@ -429,10 +464,14 @@ class Brain:
         if scope == "eur" and "market" not in ex:   # the market already prices both effects
             adj = self.supremacy_adjust(home, away, neutral, date)
             lam, mu = lam * math.exp(adj), mu * math.exp(-adj)
+        lam_base, mu_base = lam, mu
+        if same and lg_h in GOAL_LEAGUES:
+            gh, ga = self.goal_factor(date)
+            lam, mu = lam * gh, mu * ga
         base_rho = self.dc[lg_h].rho if "dc" in ex else (self.gdc.rho if self.gdc else -0.05)
         off = self.state.rho_offset_eur if scope == "eur" else self.state.rho_offset
         rho = float(np.clip(base_rho + off, -0.25, 0.25))
-        return {"lam": lam, "mu": mu, "rho": rho, "experts": ex, "weights": w,
+        return {"lam": lam, "mu": mu, "lam_base": lam_base, "mu_base": mu_base, "rho": rho, "experts": ex, "weights": w,
                 "w_dc": w.get("dc"), "dc": ex.get("dc"), "elo": ex.get("elo"),
                 "league": self.league_of(home), "cross_league": not same, "scope": scope, "adjust": adj}
 
@@ -567,7 +606,8 @@ class Brain:
             a = self.supremacy_adjust(home, away, neutral, date)
             lm, mm = lm * math.exp(a), mm * math.exp(-a)
         snap = {"id": f"{date}|{home}|{away}", "league": league, "date": str(date)[:10], "home": home,
-                "away": away, "lam": r["lam"], "mu": r["mu"], "rho": r["rho"], "p": pb, "p_experts": p_exp,
+                "away": away, "lam": r["lam"], "mu": r["mu"], "lam_base": r["lam_base"], "mu_base": r["mu_base"],
+                "rho": r["rho"], "p": pb, "p_experts": p_exp,
                 "p_model": probs(lm, mm, r["rho"])[0], "p_over25": o25, "top_score": top, "mode_score": mode,
                 "weights": r["weights"], "cross_league": r["cross_league"], "made_at": datetime.now().isoformat(timespec="seconds"), "graded": False}
         if odds:
@@ -605,6 +645,9 @@ class Brain:
                     q["duplicate"] = True
                 else:
                     done.append(k)
+        for q in st.predictions:    # graded before this check existed: flag predictions logged after the match
+            if q["graded"] and not q.get("late") and is_late(q):
+                q["late"] = True
         for q in st.predictions:    # graded before the call existed: rebuild it from the xG logged pre-match
             if q["graded"] and not q.get("duplicate") and "banker_hit" not in q and q.get("result"):
                 call = self.call_of(q)
@@ -625,6 +668,13 @@ class Brain:
                 continue
             hg, ag = score
             o = outcome_of(hg, ag)
+            if is_late(p):
+                p["late"] = True       # logged after the match was played: learn from it, never show it as a live call
+            elif p.get("lam_base") and p.get("league") in GOAL_LEAGUES:
+                if not st.goal_history:
+                    st.goal_history = [list(h) for h in _goal_seed()]
+                st.goal_history.append([p["date"], int(hg), int(ag), p["lam_base"], p["mu_base"]])
+                st.goal_history = sorted(st.goal_history, key=lambda h: h[0])[-1500:]
             done.append((p["home"], p["away"], day))
             p.update(graded=True, result=f"{hg}-{ag}", outcome=o,
                      rps=rps(p["p"], o), logloss=logloss(p["p"], o), brier=brier(p["p"], o),
@@ -688,10 +738,14 @@ class Brain:
         self.state.predictions.append(snap)
         return True
 
-    def log_upcoming(self, per_league: int = 10) -> list[dict]:
+    def log_upcoming(self, per_league: int = 10, today: str | None = None) -> list[dict]:
         added = []
+        today = today or str(datetime.now().date())
         for lg in self.leagues:
-            fx = sorted([f for f in self.fixtures if f.league == lg], key=lambda f: f.date)[:per_league]
+            # the fixture source can keep long-played games with missing results: logging those would
+            # be a "prediction" made after the match (58 such entries slipped into the record in Dec 2026)
+            fx = sorted([f for f in self.fixtures if f.league == lg and str(f.date)[:10] >= today],
+                        key=lambda f: f.date)[:per_league]
             for f in fx:
                 snap = self._snapshot(f.home, f.away, lg, f.date)
                 if self.log_prediction(snap):
@@ -801,7 +855,7 @@ class Brain:
                             self.elo[lg] = Elo(k=h.elo_k, home_adv=h.elo_home).fit(df, xi=h.xi)
                 week = full[(full.date >= t) & (full.date < end)]
                 self.fixtures = [Fixture(r.league, str(r.date.date()), r.home, r.away) for r in week.itertuples()]
-                self.log_upcoming(per_league=10_000)
+                self.log_upcoming(per_league=10_000, today=str(t.date()))
                 self.matches = full[full.date < end]  # results revealed
                 graded = self.grade()
                 if graded:
