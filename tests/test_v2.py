@@ -308,11 +308,13 @@ def test_ungraded_prediction_is_refreshed_until_kickoff():
     snap = lambda made, banker=None: {"home": "A", "away": "B", "date": "2026-12-20", "made_at": made, "graded": False,
                                       "p": {"home": .5, "draw": .3, "away": .2}, **({"banker": banker} if banker else {})}
     assert b.log_prediction(snap("2026-12-19T10:00"))
-    assert not b.log_prediction(snap("2026-12-20T14:00", {"key": "o15", "p": .82, "meets": True}))
+    assert not b.log_prediction(snap("2026-12-20T13:00", {"key": "u35", "p": .81, "meets": True}))   # fixture list: no rewrite
+    assert "banker" not in b.state.predictions[0]
+    assert not b.log_prediction(snap("2026-12-20T14:00", {"key": "o15", "p": .82, "meets": True}), refresh=True)
     (p,) = b.state.predictions
     assert p["banker"]["key"] == "o15" and p["made_at"] == "2026-12-20T14:00" and p["first_made_at"] == "2026-12-19T10:00"
     p["graded"] = True
-    b.log_prediction(snap("2026-12-20T16:00"))
+    b.log_prediction(snap("2026-12-20T16:00"), refresh=True)
     assert b.state.predictions[0]["made_at"] == "2026-12-20T14:00"   # graded games are never rewritten
 
 

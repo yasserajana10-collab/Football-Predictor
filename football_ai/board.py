@@ -19,8 +19,8 @@ LEAGUE_SHORT = {"en.1": "Premier League", "de.1": "Bundesliga", "es.1": "La Liga
 
 
 def _logged(brain, home, away):
-    for p in reversed(brain.state.predictions):
-        if p["home"] == home and p["away"] == away:
+    for p in reversed(brain.state.predictions):     # the same entry the grading counts (never a duplicate)
+        if p["home"] == home and p["away"] == away and not p.get("duplicate"):
             return p
     return None
 
@@ -88,7 +88,7 @@ def build(brain, matches, log_predictions: bool = True) -> dict:
                     snap_["players"] = {**players, "lineups": bool(lu)}
                     snap_["special"] = {k: special[k] for k in ("label", "p", "side", "player") if k in special}
                 if log_predictions:
-                    brain.log_prediction(snap_)
+                    brain.log_prediction(snap_, refresh=True)
                 upcoming.append({**base, "result": p["result"], "xg": p["expected_goals"],
                                  "top_scores": p["exact_scores"][:3], "pick_score": p["pick_score"], "over25": p["over_under"]["2.5"]["over"],
                                  "btts": p["btts"]["yes"], "first_goal": p["first_goal"],

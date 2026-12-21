@@ -666,15 +666,19 @@ class Brain:
                               + f"; draw correction {st.rho_offset:+.3f}")
         return newly
 
-    def log_prediction(self, snap: dict | None) -> bool:
+    def log_prediction(self, snap: dict | None, refresh: bool = False) -> bool:
         """Log a pre-match prediction once per match. Sources can disagree on the date by a day
-        (time zones, late kick-offs), so the same pairing within 3 days counts as the same match."""
+        (time zones, late kick-offs), so the same pairing within 3 days counts as the same match.
+
+        refresh=True replaces the ungraded entry with this newer view. Only the live board passes it, and
+        only for games its feed still shows as not started: the fixture list keeps a game until its result
+        arrives, so refreshing from there could rewrite the call after kick-off."""
         if not snap:
             return False
         day = pd.Timestamp(snap["date"])
         for i, p in enumerate(self.state.predictions):
             if (p["home"], p["away"]) == (snap["home"], snap["away"]) and abs((pd.Timestamp(p["date"]) - day).days) <= 3:
-                if not p.get("graded"):
+                if refresh and not p.get("graded"):
                     # Until kick-off the newest view wins (lineups, fresh odds, the call). The first version froze
                     # the earliest snapshot, often a day old, so the call/slip/player fields never got logged.
                     # (date and id stay as first logged, so grading still finds the result the way it did before)
