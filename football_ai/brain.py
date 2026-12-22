@@ -38,6 +38,9 @@ STATE_PATH = DATA_DIR / "brain.json"
 GOAL_SEED = DATA_DIR / "goal_seed.json"
 GOAL_LEAGUES = ("en.1", "de.1", "es.1", "it.1", "fr.1")
 GOAL_WINDOW, GOAL_K0, GOAL_CAP = 400, 300, (0.85, 1.25)   # tuned out-of-sample (see goal_factor)
+# Leagues priced by the cross-league models get their own goal level and draw level (see league_cal).
+LEAGUE_CAL = {"mar.1": {"window": 200, "k0": 120, "cap": (0.75, 1.25)}}
+RHO_GRID = np.linspace(-0.12, 0.12, 13)
 
 
 def is_late(p: dict) -> bool:
@@ -46,9 +49,10 @@ def is_late(p: dict) -> bool:
     return made > str((pd.Timestamp(p["date"]) + pd.Timedelta(days=1)).date())
 
 
-def _goal_seed() -> list:
+def _goal_seed(league: str | None = None) -> list:
     try:
-        return json.loads(GOAL_SEED.read_text())["rows"]
+        raw = json.loads(GOAL_SEED.read_text())
+        return raw["leagues"].get(league, []) if league else raw["rows"]
     except Exception:
         return []
 MODEL_CACHE = DATA_DIR / "models.pkl"
@@ -161,6 +165,7 @@ class BrainState:
     team_map: dict = field(default_factory=dict)
     brain_version: int = 1
     goal_history: list = field(default_factory=list)     # [date, hg, ag, expected h, expected a] of graded games
+    league_history: dict = field(default_factory=dict)  # per-league [date, hg, ag, exp h, exp a, rho] (LEAGUE_CAL)
     slips: dict = field(default_factory=dict)           # the logged 5.5+ safe slip of each day
 
     def __post_init__(self):
@@ -450,6 +455,39 @@ class Brain:
         f = lambda got, exp: float(np.clip(1 + w * (got / exp - 1), *GOAL_CAP)) if exp > 0 else 1.0
         return f(a[:, 0].sum(), a[:, 2].sum()), f(a[:, 1].sum(), a[:, 3].sum())
 
+    def league_cal(self, league: str, date=None) -> tuple[float, float, float]:
+        """Home-goal factor, away-goal factor and draw (rho) shift for a league the cross-league models price.
+
+        Their goal level is shared by every league, so a low-scoring, draw-heavy league like the Botola gets
+        too many goals and too few draws. Walk-forward on 299 Botola games (2025-27, each predicted from data
+        before it): expected 2.50 goals vs 2.16 real, draws said 26.8% vs 33.8%. Learned from the last 200
+        out-of-sample Botola predictions (shrunk): score log-loss 2.6332 -> 2.6184, 1X2 1.0664 -> 1.0629,
+        Over 2.5 said 45.7% -> 40.9% (happened 36.8%), draws said 26.8% -> 29.5%."""
+        cfg = LEAGUE_CAL.get(league)
+        if not cfg:
+            return 1.0, 1.0, 0.0
+        cut = str(date)[:10] if date is not None else str(datetime.now().date())
+        key = (league, cut)
+        cache = self.__dict__.setdefault("_cal_cache", {})
+        if key in cache:
+            return cache[key]
+        hist = self.state.league_history.get(league) or _goal_seed(league)
+        rows = [h for h in hist if h[0] < cut][-cfg["window"]:]
+        out = (1.0, 1.0, 0.0)
+        if rows:
+            a = np.array([h[1:] for h in rows], dtype=float)
+            w = len(a) / (len(a) + cfg["k0"])
+            f = lambda got, exp: float(np.clip(1 + w * (got / exp - 1), *cfg["cap"])) if exp > 0 else 1.0
+            fh, fa = f(a[:, 0].sum(), a[:, 2].sum()), f(a[:, 1].sum(), a[:, 3].sum())
+            shift = 0.0
+            if len(a) >= 30:      # the draw level that best explains the past scores, shrunk the same way
+                nll = [sum(-math.log(max(mk.score_matrix(l * fh, m * fa, float(np.clip(r + d, -.25, .25)))[min(int(h), 10), min(int(g), 10)], 1e-12))
+                           for h, g, l, m, r in a) for d in RHO_GRID]
+                shift = float(RHO_GRID[int(np.argmin(nll))] * w)
+            out = (fh, fa, shift)
+        cache[key] = out
+        return out
+
     def rates(self, home: str, away: str, neutral: bool = False, odds: dict | None = None, date=None):
         ex = self.expert_rates(home, away, neutral, odds)
         if not ex:
@@ -464,14 +502,19 @@ class Brain:
         if scope == "eur" and "market" not in ex:   # the market already prices both effects
             adj = self.supremacy_adjust(home, away, neutral, date)
             lam, mu = lam * math.exp(adj), mu * math.exp(-adj)
-        lam_base, mu_base = lam, mu
+        lam_base, mu_base, shift = lam, mu, 0.0
         if same and lg_h in GOAL_LEAGUES:
             gh, ga = self.goal_factor(date)
             lam, mu = lam * gh, mu * ga
+        elif same and lg_h in LEAGUE_CAL:
+            gh, ga, shift = self.league_cal(lg_h, date)
+            lam, mu = lam * gh, mu * ga
         base_rho = self.dc[lg_h].rho if "dc" in ex else (self.gdc.rho if self.gdc else -0.05)
         off = self.state.rho_offset_eur if scope == "eur" else self.state.rho_offset
-        rho = float(np.clip(base_rho + off, -0.25, 0.25))
-        return {"lam": lam, "mu": mu, "lam_base": lam_base, "mu_base": mu_base, "rho": rho, "experts": ex, "weights": w,
+        rho_base = float(np.clip(base_rho + off, -0.25, 0.25))
+        rho = float(np.clip(rho_base + shift, -0.25, 0.25))
+        return {"lam": lam, "mu": mu, "lam_base": lam_base, "mu_base": mu_base, "rho": rho, "rho_base": rho_base,
+                "experts": ex, "weights": w,
                 "w_dc": w.get("dc"), "dc": ex.get("dc"), "elo": ex.get("elo"),
                 "league": self.league_of(home), "cross_league": not same, "scope": scope, "adjust": adj}
 
@@ -607,6 +650,7 @@ class Brain:
             lm, mm = lm * math.exp(a), mm * math.exp(-a)
         snap = {"id": f"{date}|{home}|{away}", "league": league, "date": str(date)[:10], "home": home,
                 "away": away, "lam": r["lam"], "mu": r["mu"], "lam_base": r["lam_base"], "mu_base": r["mu_base"],
+                "rho_base": r["rho_base"],
                 "rho": r["rho"], "p": pb, "p_experts": p_exp,
                 "p_model": probs(lm, mm, r["rho"])[0], "p_over25": o25, "top_score": top, "mode_score": mode,
                 "weights": r["weights"], "cross_league": r["cross_league"], "made_at": datetime.now().isoformat(timespec="seconds"), "graded": False}
@@ -675,6 +719,10 @@ class Brain:
                     st.goal_history = [list(h) for h in _goal_seed()]
                 st.goal_history.append([p["date"], int(hg), int(ag), p["lam_base"], p["mu_base"]])
                 st.goal_history = sorted(st.goal_history, key=lambda h: h[0])[-1500:]
+            elif p.get("lam_base") and p.get("league") in LEAGUE_CAL:
+                lh = st.league_history.setdefault(p["league"], [list(h) for h in _goal_seed(p["league"])])
+                lh.append([p["date"], int(hg), int(ag), p["lam_base"], p["mu_base"], p.get("rho_base", p.get("rho", -0.05))])
+                st.league_history[p["league"]] = sorted(lh, key=lambda h: h[0])[-600:]
             done.append((p["home"], p["away"], day))
             p.update(graded=True, result=f"{hg}-{ag}", outcome=o,
                      rps=rps(p["p"], o), logloss=logloss(p["p"], o), brier=brier(p["p"], o),

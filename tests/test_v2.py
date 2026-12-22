@@ -399,3 +399,17 @@ def test_late_flag_from_log_time():
     assert is_late({"date": "2026-10-10", "made_at": "2026-12-19T15:00:00"})
     assert not is_late({"date": "2026-12-19", "first_made_at": "2026-12-19T15:28:24", "made_at": "2026-12-21T22:03:27"})
     assert not is_late({"date": "2026-12-20", "made_at": "2026-12-21T01:00:00"})     # time zones: a day of slack
+
+
+def test_botola_calibration_learns_its_own_goal_and_draw_level():
+    from football_ai import brain as B
+    b = Brain.__new__(Brain)
+    b.state = BrainState()
+    # a league that scores less than the shared model expects and draws a lot
+    b.state.league_history = {"mar.1": [["2026-10-01", 1, 1, 1.4, 1.1, -0.05], ["2026-10-01", 0, 0, 1.4, 1.1, -0.05],
+                                        ["2026-10-01", 1, 0, 1.4, 1.1, -0.05]] * 40}
+    fh, fa, shift = b.league_cal("mar.1", "2026-12-01")
+    assert fh < 1 and fa < 1 and shift < 0                      # fewer goals, more draws (negative rho = more draws)
+    assert b.league_cal("mar.1", "2026-09-01") == (1.0, 1.0, 0.0)   # never uses games after the date
+    assert b.league_cal("en.1") == (1.0, 1.0, 0.0)               # the big leagues keep their own correction
+    assert B.LEAGUE_CAL["mar.1"]["k0"] > 0

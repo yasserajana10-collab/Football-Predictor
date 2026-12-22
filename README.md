@@ -79,6 +79,10 @@ A winner pick is only ~52% reliable (every model, and the bookmakers, sit at 50�
 - **Logging fix**: the brain used to freeze its *first* snapshot of a game (often a day early), so the newer fields (call, slips, players) never got logged or graded. It now keeps refreshing the snapshot until kick-off and grades the final pre-match view.
 - Live track record (calls and slips) is on the board and graded with every result. `record.json` on the site has every graded prediction, for studying the misses.
 
+### 🇲🇦 Botola study (Dec 22)
+
+The Botola is priced by the cross-league models, whose goal level is shared by every league, and the high-scoring big leagues set it. Walk-forward on 299 Botola games (Sept 2025 – Dec 2026, each predicted from data before it): the brain expected **2.50 goals a game, real 2.16**; Over 2.5 said 45.7%, happened 36.8%; draws said 26.8%, happened **33.8%**. Fix (`Brain.league_cal`): the Botola's own goal level and draw level, learned from its last 200 out-of-sample predictions (shrunk toward no change; seeded from this walk-forward). Result: score log-loss 2.6332 → 2.6184, 1X2 log-loss 1.0664 → 1.0629, Over 2.5 said 40.9%, draws said 29.5%; better on 2026-27 alone too. Right now: home goals ×0.91, away ×0.96, a little more weight on draws.
+
 ### 🧠 What the Dec 20-21 results taught it
 
 - **This season scores more.** The top five leagues average **3.07 goals a game** in 2026-27 (2.77-2.89 the three seasons before) and the live record showed it: Over 2.5 said 54%, happened 69%. The brain fits on several seasons, so it lagged. It now learns the goal level from its own out-of-sample predictions (`Brain.goal_factor`: actual/expected goals over the last 400 graded games, shrunk toward 1, seeded with a walk-forward of this season in `data/goal_seed.json`). Walk-forward test, 706 games of 2026-27 predicted from data before each one: score log-loss 3.0613 → 3.0581, Over 2.5 said 53.8% → 56.2% (happened 58.4%), 1X2 unchanged; on the stable 2024-26 seasons it changes nothing (2.9048 → 2.9047).
